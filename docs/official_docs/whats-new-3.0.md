@@ -95,7 +95,7 @@ web home, the terminal, a phone and chat attach to the same running state.
 |--------------|-------|
 | The web home at `/ui/`: Threads, Today, Memory & rules, and a developer panel | [Web home](surfaces/web-home.md) |
 | The terminal, a phone, chat channels and voice | [Terminal](surfaces/terminal.md), [Phone](surfaces/phone.md), [Chat](surfaces/chat.md), [Voice](surfaces/voice.md) |
-| The workflow observer, which replaces ADK Studio | [Workflow observer](surfaces/workflow.md) |
+| The workflow observer: a running graph agent's runs, steps and forks | [Workflow observer](surfaces/workflow.md) |
 | Agent-drawn forms and tables (`genui`), which replace `adk-ui` 2 | [Agent-drawn UI](surfaces/genui.md) |
 | A message sent to a running turn from code (`Runner::steer`), a surface or the control plane | [Steering a running turn](surfaces/index.md#steering-a-running-turn) |
 
@@ -124,7 +124,7 @@ through an egress gate. 3.0.0 ships phases A to C of [spec 3.7](../design/spec-3
 |--------------|-------|
 | Regions in source pixels, model manifests pinned by revision and SHA-256, and the egress gate | [Vision](vision/index.md) |
 | A Document desk: on-device readers and a cloud describer behind the gate | `cargo adk new claims-desk --template vision`, [Getting started](vision/getting-started.md) |
-| Governed vision tools and the image privacy guardrail | [Governed tools](vision/governed-tools.md), [Image privacy](security/image-privacy.md) |
+| Governed vision tools and the image privacy guardrail | [Governed tools](vision/governed-tools.md), [Restricting what leaves the machine](security/image-privacy.md) |
 | Vision fields in evaluation cases (`Turn::expected_vision`) | [Vision evals](vision/evals.md) |
 | Approve with the image that would leave, and an annotated viewer of what an agent saw | [Approve with image](surfaces/approve-with-image.md), [Annotated viewer](surfaces/annotated-viewer.md) |
 
@@ -133,7 +133,7 @@ through an egress gate. 3.0.0 ships phases A to C of [spec 3.7](../design/spec-3
 | What you get | Where |
 |--------------|-------|
 | Frames from RTSP and local cameras, video files, screens, browser pages and the web home's camera, through one pipeline with the frame governor and a privacy step | [Streams](vision/streams.md) |
-| Anonymous tracks across frames, questions about a clip — Gemini native video or sampled frames on any model — and `sam-3.1` video | [Video and tracking](vision/video.md) |
+| Anonymous tracks across frames, questions about a clip — Gemini native video or sampled frames on any model — and `sam-3.1` video; the `vision_video` tool asks, captions or tracks over frames an agent holds | [Video and tracking](vision/video.md) |
 | Watch conditions that wake a sleeping agent once per tracked object | [Visual wakes](vision/wake.md) |
 | Lengths and areas in millimetres from a fiducial's calibration, and the `vision_measure` tool | [Calibration and measurement](vision/measure.md) |
 | The live camera surface on the web home and the phone: frames with what was found, tracks, zones, the frame governor's state and the source switch | [Live camera](surfaces/live-camera.md) |
@@ -175,7 +175,22 @@ features of `adk-vision` itself, and the live camera surface is `adk-surface`'s 
 | Unlisted hosts and cross-origin requests are refused | `SecurityConfig::allowed_hosts`, `SecurityConfig::allowed_origins` |
 | Browser navigation refuses private network addresses | `BrowserToolset::with_private_network_access(true)` |
 | The devtools `bash` tool is off | `Workspace::allow_bash(true)` |
+| An MCP server built with `McpServer` refuses every call until a `tool_governance` config with a `tool_policy` is set | `McpServerBuilder::tool_governance(run_config)`; `UngovernedExecutor` is the explicit opt-out ([Governed calls](mcp/server.md#governed-calls)) |
 | `#[tool]` tools, and `FunctionTool` and `StatefulTool` with a schema, check their arguments; a mismatch is `tool.invalid_arguments` | `#[tool(lenient_args)]`, `with_lenient_args(true)` |
+
+## More in 3.0
+
+| Area | What you get | Where |
+|------|--------------|-------|
+| Realtime | Phone calls over OpenAI Realtime SIP (`openai-sip`) and LiveKit SIP (`livekit-sip`), with transfer, hang-up, DTMF and dialling tools on the governed path; output guardrails on the model's text and transcripts (`guardrails`); `ScriptedRealtimeModel` for tests without a provider (`scripted`) | [Telephony](realtime/telephony.md), [Realtime](realtime/index.md) |
+| Graph | Checkpointers on SQLite, PostgreSQL, Redis, MongoDB, Neo4j and Firestore that pass one conformance suite; durability modes; forking a run from an earlier step with edits | [Graph checkpointing](agents/graph-checkpointing.md) |
+| Graph | Governed nodes: a node with a consequence waits for a decision like a tool call and runs at most once per call in the thread's lineage | [Governed nodes](agents/graph-agents.md#governed-nodes) |
+| Anthropic client | Claude 5.5 and Fable models, the advisor tool, and the computer and browser toolsets | [Anthropic](models/anthropic.md) |
+| Payments | The owner-funded wallet (`wallet`, Experimental): caps checked before money moves, payments over a limit held for the owner, durable stores; AP2 payment governance | [Wallet](security/wallet.md), [Payments](security/payments.md) |
+| Deployment | `cargo adk deploy --target` for a container, Agent Engine, Amazon ECS Express Mode and Azure Container Apps | [Deploy targets](deployment/deploy-targets.md) |
+| Evaluation | Online evaluation of production runs (`adk_eval::online::OnlineEvaluator`), web experiments (`ExperimentAnalyzer`, feature `experiments`), repeated runs with pass rates (`MultiRunConfig`), and `cargo adk eval --ledger` over the kernel's activity ledger | [Online evaluation](evaluation/online-evaluation.md), [Web experiments](evaluation/experiments.md), [Repeated runs](evaluation/evaluation.md#repeated-runs-and-flakiness) |
+| Subject rights | `adk_core::subject`: visitors, consent records and consent gates, and export and erasure across stores | [Subject rights](security/subject-rights.md) |
+| Memory | Expiry with a default TTL, `delete_memory` by id, `purge_expired`, and artifact references on entries | [Expiry](memory/concepts.md#expiry), [Artifact references](memory/concepts.md#artifact-references) |
 
 ## Platform
 

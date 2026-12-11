@@ -11,8 +11,9 @@
 //!
 //! [`VisionRuntime`] routes each call to a backend, local first. An on-device backend is
 //! handed a [`SentImage`]; a remote backend only a [`ReleasedImage`], which only the
-//! [`EgressGate`] constructs after it has checked the destination, cropped, redacted,
-//! decided and recorded what leaves. Every call is metered against the run's budget and
+//! [`EgressGate`] constructs after it has checked the destination, cropped, redacted the
+//! classes the rules list, decided and recorded what leaves. With no rules an image leaves
+//! as it is; `ask`, `deny`, `redact` and `on_device` each restrict once chosen. Every call is metered against the run's budget and
 //! spend ledger, local calls at zero cost, and every answer comes back in source pixels.
 //!
 //! # Features
@@ -49,10 +50,10 @@
 //! | `team` | `team`: the perceiver, reasoner and verifier roles and `VisionTeam`, which escalates a disagreement to a person on one card (implies `guardrail`) |
 //!
 //! [`VisionToolset`] — `vision_detect`, `vision_segment`, `vision_read`, `vision_describe`,
-//! `vision_crop`, `vision_redact`, `vision_annotate`, `vision_measure`, and with feature
-//! `stream` `vision_watch` over registered frame sources — is always built: each tool runs on
-//! the governed path, a remote call is held with the exact egress image as approval
-//! evidence, and every call, release and edit writes its `vision.*` audit record
+//! `vision_crop`, `vision_redact`, `vision_annotate`, `vision_measure`, `vision_video`, and
+//! with feature `stream` `vision_watch` over registered frame sources — is always built: each tool runs on
+//! the governed path, a remote call a rule asks for is held with the exact egress image as
+//! approval evidence, and every call, release and edit writes its `vision.*` audit record
 //! ([`audit`]).
 //!
 //!
@@ -100,6 +101,11 @@
 //! assert!(!found.value[0].origin.chain.is_identity());
 //! # });
 //! ```
+//!
+//! ## Stability
+//!
+//! Experimental — new in 3.0.0 (spec 3.7), and its API may change while the spec lands. See
+//! [STABILITY.md](https://github.com/zavora-ai/adk-rust/blob/main/STABILITY.md).
 
 #![warn(missing_docs)]
 
@@ -172,8 +178,8 @@ pub use egress::{ClipReleaseRequest, ReleasedClip};
 pub use egress::{
     DataClass, EgressAction, EgressConfig, EgressDecision, EgressEvidence, EgressGate,
     EgressPreview, EgressReceipt, EgressRecord, EgressRecorder, EgressRefusal, EgressRuleConfig,
-    InMemoryEgressRecorder, RedactionClass, Redactor, ReleaseRequest, ReleasedImage, StagedEgress,
-    VisionConfig,
+    InMemoryEgressRecorder, RedactionClass, Redactor, ReleaseRequest, ReleasedImage, RuleTarget,
+    StagedEgress, VisionConfig,
 };
 pub use error::{Result, VisionError};
 #[cfg(feature = "fetch")]
@@ -228,8 +234,9 @@ pub use sent::{SentImage, VisionInput};
 #[cfg(feature = "stream")]
 pub use toolset::VISION_WATCH_TOOL;
 pub use toolset::{
-    ANSWER_ARTIFACT_PREFIX, EgressApproval, VISION_EGRESS_POLICY_REF, VISION_TOOL_NAMES,
-    VisionTool, VisionToolKind, VisionToolset, VisionToolsetBuilder, answer_artifact_name,
+    ANSWER_ARTIFACT_PREFIX, EgressApproval, MAX_VIDEO_FRAMES, VISION_EGRESS_POLICY_REF,
+    VISION_TOOL_NAMES, VisionTool, VisionToolKind, VisionToolset, VisionToolsetBuilder,
+    answer_artifact_name,
 };
 #[cfg(feature = "track")]
 pub use track::{ByteTrackConfig, ByteTracker};

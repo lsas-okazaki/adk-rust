@@ -487,14 +487,10 @@
 //!
 //! ## Examples
 //!
-//! The [examples directory](https://github.com/zavora-ai/adk-rust/tree/main/examples)
-//! contains working examples for every feature:
-//!
-//! - **Agents**: LLM agent, workflow agents, multi-agent systems
-//! - **Tools**: Function tools, Google Search, MCP integration
-//! - **Sessions**: State management, conversation history
-//! - **Callbacks**: Logging, guardrails, caching
-//! - **Deployment**: Console, server, A2A protocol
+//! The [adk-playground](https://github.com/zavora-ai/adk-playground) repository holds the
+//! teaching examples. This repository's
+//! [examples directory](https://github.com/zavora-ai/adk-rust/tree/main/examples) holds the
+//! standalone scenario and release-validation crates that CI runs.
 //!
 //! ## Related Crates
 //!
@@ -764,7 +760,7 @@ pub mod awp {
 
 /// Code execution substrate (experimental — `full` preset).
 ///
-/// First-class code execution for agents, Studio, and generated projects:
+/// First-class code execution for agents and generated projects:
 /// - [`CodeExecutor`](code::CodeExecutor) - Backend trait for execution
 /// - [`ExecutionRequest`](code::ExecutionRequest) - Typed execution request
 /// - [`ExecutionResult`](code::ExecutionResult) - Structured execution result
@@ -985,9 +981,11 @@ pub mod anthropic_client {
 /// Local inference in process through mistral.rs, with no separate model server.
 ///
 /// Everything `adk-mistralrs` exports:
-/// - [`MistralRsModel`](mistralrs::MistralRsModel) - Text models implementing [`Llm`]
+/// - [`MistralRsModel`](mistralrs::MistralRsModel) - Text models implementing [`Llm`], with
+///   tool calling for an `LlmAgent`, streamed or not
 /// - [`MistralRsConfig`](mistralrs::MistralRsConfig), [`ModelSource`](mistralrs::ModelSource),
-///   [`QuantizationLevel`](mistralrs::QuantizationLevel) - Loading and in-situ quantization
+///   [`QuantizationLevel`](mistralrs::QuantizationLevel) - Loading from safetensors or GGUF,
+///   in-situ quantization, and [`DeviceConfig`](mistralrs::DeviceConfig) layer ranges across GPUs
 /// - [`MistralRsAdapterModel`](mistralrs::MistralRsAdapterModel) - LoRA and X-LoRA adapters
 /// - [`MistralRsVisionModel`](mistralrs::MistralRsVisionModel),
 ///   [`MistralRsEmbeddingModel`](mistralrs::MistralRsEmbeddingModel),
@@ -995,7 +993,9 @@ pub mod anthropic_client {
 ///   [`MistralRsDiffusionModel`](mistralrs::MistralRsDiffusionModel) - Other modalities
 /// - [`MistralRsMultiModel`](mistralrs::MistralRsMultiModel) - Several models served by name
 ///
-/// GPU support comes from `adk-mistralrs`'s own `cuda` and `metal` features.
+/// GPU support comes from `adk-mistralrs`'s own `cuda` and `metal` features, and
+/// `McpClientConfig::connect`, which connects MCP servers as governed toolsets, from its `mcp`
+/// feature.
 ///
 /// Available with feature: `mistralrs`
 ///
@@ -1627,7 +1627,9 @@ pub mod prelude {
 
     // Model providers (when specific features are enabled)
     #[cfg(feature = "openai")]
-    pub use crate::model::openai::{OpenAIClient, OpenAIConfig};
+    pub use crate::model::openai::{
+        OpenAIClient, OpenAIConfig, OpenAIResponsesClient, OpenAIResponsesConfig,
+    };
 
     #[cfg(feature = "openrouter")]
     pub use crate::model::openrouter::{

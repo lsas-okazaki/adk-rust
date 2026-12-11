@@ -10,8 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/adk-surface"
 readme = "README.md"
-# The web home's built assets ship in the crate; its TypeScript source does not.
-include = ["src/**/*", "assets/**/*", "Cargo.toml", "README.md", "LICENSE"]
+# The web home's built assets ship in the crate with the notices for the third-party code and
+# fonts they bundle; its TypeScript source does not.
+include = ["src/**/*", "assets/**/*", "Cargo.toml", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]
 keywords = ["adk", "agent", "approvals", "ui", "kernel"]
 categories = ["asynchronous", "web-programming"]
 
@@ -65,6 +66,11 @@ website = ["web", "dep:adk-website"]
 # and zones; the voice screen's camera comes in through `SurfaceCameraSource`. Shown frames are
 # JPEG through `image`, already in the tree through adk-vision.
 vision-camera = ["dep:adk-vision", "adk-vision/surface-camera", "dep:image", "dep:tokio-util"]
+# Screen plans on decision cards (spec 3.7 Q8): a held `computer_use_execute` that opens a
+# previewed screen plan parks as one card for the whole plan, decided with one answer through
+# the harness's computer-use pack, as its live prompter decides it. adk-harness `computer-use`,
+# which links `adk-computer-use`.
+computer-use = ["adk-harness/computer-use"]
 # Gemini Live and the OpenAI Realtime API, for the live voice test and the `voice_home`
 # example only: a host builds its own provider models.
 voice-live = ["voice", "adk-realtime/gemini", "adk-realtime/openai"]
@@ -167,7 +173,7 @@ getrandom = { version = "0.3", optional = true }
 # The WhatsApp webhook's `X-Hub-Signature-256` (`whatsapp`).
 hmac = { version = "0.12", optional = true }
 # The Bot Connector's token on every Teams activity (`teams`).
-jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"], optional = true }
 # Slack's Socket Mode and Discord's Gateway (`slack`, `discord`).
 tokio-tungstenite = { version = "0.29", optional = true, features = ["rustls-tls-native-roots", "connect"] }
 # "Confirm it's you" (`mobile`): passkey registration and assertions. Its core links OpenSSL.
@@ -182,6 +188,8 @@ adk-devtools = { path = "../adk-devtools" }
 adk-kernel = { path = "../adk-kernel", features = ["channels", "conformance", "postgres"] }
 # The kernel-hosted harness of the scenario tests; `vision` for the approve-with-image example.
 adk-harness = { path = "../adk-harness", features = ["kernel", "vision"] }
+# The desktop double whose screen plans the plan-card tests park (`computer-use`).
+adk-computer-use = { path = "../adk-computer-use" }
 # The vision pack's runtime, egress gate and redactors of `vision_home` (spec 3.7 §8.2); the
 # conveyor clip over the in-process RTSP server of `live_camera_home` and the camera tests; a
 # camera on this machine, or ffmpeg's test pattern, switched off and on (`device`).
@@ -207,7 +215,7 @@ axum = "0.8"
 # The Teams tests' signing key, its JWKS and signed Bot Connector tokens.
 aws-lc-rs = "1.18"
 base64 = "0.22"
-jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 dotenvy = "0.15"
 proptest = "1.5"
 tempfile = "3"

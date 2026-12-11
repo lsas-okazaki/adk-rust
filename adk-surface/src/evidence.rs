@@ -421,7 +421,8 @@ pub struct GoesTo {
 #[serde(rename_all = "camelCase")]
 pub struct CardMedia {
     /// "The exact image that would leave", "The 3 images that would leave", "The image that
-    /// left".
+    /// left" when a feature says where the images go ([`MediaFacts::to`]); otherwise
+    /// "Attached image", "3 attached images".
     pub title: String,
     /// The images, in the order of the call's evidence.
     pub images: Vec<EvidenceImage>,
@@ -703,13 +704,18 @@ pub(crate) fn project(
     } else {
         None
     };
-    let title = match (left, purged, several) {
-        (true, _, false) => words::THE_IMAGE_THAT_LEFT.to_string(),
-        (true, _, true) => words::the_images_that_left(shown.len()),
-        (false, true, false) => words::THE_IMAGE_THAT_WOULD_HAVE_LEFT.to_string(),
-        (false, true, true) => words::the_images_that_would_have_left(shown.len()),
-        (false, false, false) => words::THE_EXACT_IMAGE_THAT_WOULD_LEAVE.to_string(),
-        (false, false, true) => words::the_images_that_would_leave(shown.len()),
+    // The images leave only where a feature says where they go: other evidence is what the
+    // call keeps or acts on, such as a claim photo held with an estimate.
+    let egress = !facts.hosts.is_empty();
+    let title = match (egress, left, purged, several) {
+        (false, _, _, false) => words::ATTACHED_IMAGE.to_string(),
+        (false, _, _, true) => words::attached_images(shown.len()),
+        (true, true, _, false) => words::THE_IMAGE_THAT_LEFT.to_string(),
+        (true, true, _, true) => words::the_images_that_left(shown.len()),
+        (true, false, true, false) => words::THE_IMAGE_THAT_WOULD_HAVE_LEFT.to_string(),
+        (true, false, true, true) => words::the_images_that_would_have_left(shown.len()),
+        (true, false, false, false) => words::THE_EXACT_IMAGE_THAT_WOULD_LEAVE.to_string(),
+        (true, false, false, true) => words::the_images_that_would_leave(shown.len()),
     };
     let goes_to = (!facts.hosts.is_empty()).then(|| GoesTo {
         provider: facts.provider.clone(),
@@ -1002,14 +1008,18 @@ pub(crate) fn digest_of(bytes: &[u8]) -> String {
     format!("sha256:{:x}", sha2::Sha256::digest(bytes))
 }
 
+/// The most pixels [`changed_png`] decodes: above an 8K frame, and 160 MB as 8-bit RGBA.
+#[cfg(feature = "web")]
+const MAX_CHANGED_PIXELS: u64 = 40_000_000;
+
 /// The PNG `change` makes of the PNG `bytes`: cut to its crop, then its boxes filled solid
 /// black (spec 3.7 §7.8 step 3: a fill, since blur and pixelation of text can be reversed),
 /// as 8-bit RGBA, with its size.
 ///
 /// # Errors
 ///
-/// A sentence for the person when the image is not a PNG this can read, or the change does
-/// not fit it.
+/// A sentence for the person when the image is not a PNG this can read, has more than
+/// [`MAX_CHANGED_PIXELS`] pixels, or the change does not fit it.
 #[cfg(feature = "web")]
 pub(crate) fn changed_png(
     bytes: &[u8],
@@ -1022,6 +1032,14 @@ pub(crate) fn changed_png(
         png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
     );
     let mut reader = decoder.read_info().map_err(|error| unreadable(&error))?;
+    // The header states the size, so a small file cannot make this allocate a huge frame.
+    let declared = u64::from(reader.info().width) * u64::from(reader.info().height);
+    if declared > MAX_CHANGED_PIXELS {
+        return Err(format!(
+            "the image has {declared} pixels; one of more than {MAX_CHANGED_PIXELS} cannot be \
+             cropped or covered here"
+        ));
+    }
     let size = reader.output_buffer_size().ok_or_else(|| unreadable(&"it is too large"))?;
     let mut buffer = vec![0; size];
     let frame = reader.next_frame(&mut buffer).map_err(|error| unreadable(&error))?;
@@ -1037,10 +1055,12 @@ pub(crate) fn changed_png(
     };
     let [x0, y0, x1, y1] = change.crop.unwrap_or([0, 0, width, height]);
     let (out_width, out_height) = (x1 - x0, y1 - y0);
-    let mut out = Vec::with_capacity((out_width * out_height * 4) as usize);
+    // Offsets are counted in `usize`: a product of two `u32` sides can pass `u32::MAX`.
+    let (stride, out_stride) = (width as usize * 4, out_width as usize * 4);
+    let mut out = Vec::with_capacity(out_stride * out_height as usize);
     for row in y0..y1 {
-        let start = ((row * width + x0) * 4) as usize;
-        out.extend_from_slice(&pixels[start..start + (out_width * 4) as usize]);
+        let start = row as usize * stride + x0 as usize * 4;
+        out.extend_from_slice(&pixels[start..start + out_stride]);
     }
     for [bx0, by0, bx1, by1] in &change.cover {
         // A box in the image's pixels, clipped to the crop and moved with it.
@@ -1048,7 +1068,7 @@ pub(crate) fn changed_png(
         let (cx1, cy1) = ((*bx1).min(x1).saturating_sub(x0), (*by1).min(y1).saturating_sub(y0));
         for row in cy0..cy1 {
             for column in cx0..cx1 {
-                let at = ((row * out_width + column) * 4) as usize;
+                let at = row as usize * out_stride + column as usize * 4;
                 out[at..at + 4].copy_from_slice(&[0, 0, 0, 255]);
             }
         }
@@ -1119,6 +1139,11 @@ mod tests {
         }
     }
 
+    /// Facts that say where the images go: the call is an egress.
+    fn to_claude() -> MediaFacts {
+        MediaFacts::new().to("Claude", "claude-sonnet-5-5", ["api.anthropic.com"])
+    }
+
     fn the_card() -> ApprovalRequest {
         request(vec![card_image(vec![
             boxed("faces", [48.0, 150.0, 300.0, 468.0]),
@@ -1133,7 +1158,10 @@ mod tests {
     #[test]
     fn the_identity_card_shows_what_was_covered_by_class() {
         let request = the_card();
-        let media = project(&request, &input(&[EvidenceKept::Kept])).unwrap();
+        let facts = to_claude();
+        let mut given = input(&[EvidenceKept::Kept]);
+        given.facts = Some(&facts);
+        let media = project(&request, &given).unwrap();
         let lines: Vec<&str> = media.covered.iter().map(|line| line.text.as_str()).collect();
         assert_eq!(lines, ["1 face", "3 personal text", "2 fields your schema marks personal"]);
         assert_eq!(media.title, "The exact image that would leave");
@@ -1147,6 +1175,20 @@ mod tests {
         assert!(media.sendable());
         assert!(media.can_change);
         assert_eq!(media.fixed_line, words::IMAGES_LEAVE_ONLY_COVERED);
+    }
+
+    #[test]
+    fn images_no_feature_sends_are_attached_not_leaving() {
+        let card = the_card();
+        let media = project(&card, &input(&[EvidenceKept::Kept])).unwrap();
+        assert_eq!(media.title, "Attached image");
+        assert!(media.goes_to.is_none());
+        let mut given = input(&[EvidenceKept::Kept]);
+        given.decided = Some(crate::model::DecidedAnswer::Yes);
+        assert_eq!(project(&card, &given).unwrap().title, "Attached image");
+        let two = request(vec![card_image(Vec::new()), card_image(Vec::new())]);
+        let media = project(&two, &input(&[EvidenceKept::Kept; 2])).unwrap();
+        assert_eq!(media.title, "2 attached images");
     }
 
     #[test]
@@ -1178,7 +1220,9 @@ mod tests {
     #[test]
     fn a_deleted_image_leaves_nothing_to_send() {
         let request = the_card();
+        let facts = to_claude();
         let mut later = input(&[EvidenceKept::Deleted]);
+        later.facts = Some(&facts);
         later.now = request.created_at + Duration::days(31);
         let media = project(&request, &later).unwrap();
         let notice = media.notice.as_ref().unwrap();
@@ -1222,7 +1266,7 @@ mod tests {
             plain(),
             card_image(vec![boxed("schema_field", [80.0, 10.0, 120.0, 40.0])]),
         ]);
-        let mut facts = MediaFacts::new().with_data_class("document_crop");
+        let mut facts = to_claude().with_data_class("document_crop");
         facts.images = vec![
             ImageFacts::new().with_field("PO number").with_why("Handwriting"),
             ImageFacts::new().with_field("Invoice date"),
@@ -1272,6 +1316,39 @@ mod tests {
         assert!(outside.check(1012, 638).is_err());
         let empty = ImageChange { image: 0, crop: Some([10, 10, 10, 50]), cover: Vec::new() };
         assert!(empty.check(1012, 638).is_err());
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn an_image_declaring_more_pixels_than_the_limit_is_refused_before_it_is_decoded() {
+        // A 60,000 × 60,000 header and an empty zlib stream: 65 bytes for 14 GB of pixels.
+        fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut crc = u32::MAX;
+            for byte in kind.iter().chain(data) {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&(!crc).to_be_bytes());
+            out
+        }
+        let mut header = Vec::new();
+        header.extend_from_slice(&60_000u32.to_be_bytes());
+        header.extend_from_slice(&60_000u32.to_be_bytes());
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut source = b"\x89PNG\r\n\x1a\n".to_vec();
+        source.extend(chunk(b"IHDR", &header));
+        source.extend(chunk(b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]));
+        source.extend(chunk(b"IEND", &[]));
+        let change = ImageChange { image: 0, crop: Some([0, 0, 10, 10]), cover: Vec::new() };
+
+        let error = changed_png(&source, &change).unwrap_err();
+
+        assert!(error.contains("3600000000 pixels"), "{error}");
     }
 
     #[cfg(feature = "web")]

@@ -4,6 +4,11 @@ All backends implement the same [`MemoryService`](concepts.md#the-memoryservice-
 trait, so you choose one by enabling a feature flag and constructing it — your
 agent code doesn't change.
 
+> **Note:** the Redis, MongoDB and Neo4j backends are **Alpha**
+> ([STABILITY.md](https://github.com/zavora-ai/adk-rust/blob/main/STABILITY.md#alpha-backends)): their user-wide `add_entry`, `delete_entries` and
+> `list_recent` return an error, the project-scoped calls work, and the memory conformance
+> suite does not yet run against them in CI.
+
 ## At a glance
 
 | Backend | Feature | Persistence | Search | Use when |
@@ -49,6 +54,10 @@ use adk_memory::SqliteMemoryService;
 let memory = SqliteMemoryService::new("sqlite://memory.db").await?;
 // or build from an existing pool: SqliteMemoryService::from_pool(pool)
 ```
+
+`sqlite::memory:` keeps the database in memory, for tests. An in-memory database lasts only
+while a connection to it is open, so `SqliteMemoryService::new` gives it a pool of one
+connection that is never closed for idling or age.
 
 Search treats the query as plain text: an entry matches when it contains every
 word of the query, and FTS5 syntax such as `'`, `?`, `*`, `AND` or `OR` is

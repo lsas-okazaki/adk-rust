@@ -7,6 +7,8 @@ chunk captions so questions about an hour of video are answered from the chunks 
 which holds the call's frames against the run's budget before anything leaves the machine,
 releases a clip only through the egress gate, and returns every region in source pixels
 with its track. This is phases B and C of [spec 3.7](../../design/spec-3.7-vision.md) (§7.13, §7.15).
+An agent reaches the same call through the governed `vision_video` tool, over frames its
+session holds ([Governed vision tools](governed-tools.md#vision_video)).
 
 | Feature | Adds |
 |---------|------|
@@ -213,6 +215,17 @@ call, a check of every `stride`-th frame and a refine after each.
 > 0:35.0 (the entry is at 0:45). The visibility pass asks it only yes-or-no questions until
 > the forklift appears, then the question over the frames around that moment.
 
+Qwen3-VL-4B with a visibility pass — stride 5, four frames a check, 8 a question — over the
+twenty-minute aisle clip sampled every 5 s (240 frames at 640×360, entry at 12:45), on an Apple
+M4 (10 cores, 24 GB), the `dev` profile, with no network:
+
+| Device | Load | Calls | Answer | Tokens | Time to answer |
+|--------|------|-------|--------|--------|----------------|
+| CPU | 20 s | the target, eight checks (61 s each), the question over six frames (163 s) | 12:50.0 | 9,208 in, 120 out | 706 s |
+| Metal (`mistralrs-metal`) | 26 s | the same calls with the same answers (4.2 s a check, the question 22 s) | 12:50.0 | the same | 61 s |
+
+The run is S13's local path, recorded live; `examples/vision` replays it.
+
 ## Conformance for Video Analyzers
 
 `video_analyzer_conformance_tests!` (feature `conformance`) runs a `VideoAnalyzer` through
@@ -269,7 +282,7 @@ is answered from the chunks a retrieval finds, citing them with their time range
 | Caption | At most `frames_per_chunk` (6) of the chunk's frames, evenly spaced, go to the runtime's video analyzer as one `VideoRequest::Caption` call: metered as `UsageUnit::Frames`, on the device at zero cost, or remote with every frame released through the egress gate |
 | Index | The caption and its labels are embedded by any `adk_rag::EmbeddingProvider` and stored as one chunk in any `VectorStore`, with `startMs`, `endMs`, the keyframe and the clip in its metadata |
 | Remember | With `captions`, each caption is an `adk-memory` entry `[m:ss.s–m:ss.s] caption` with `Part::FileData` references to its keyframe and clip; with `graph`, the clip is a `vision.clip` entity whose observations are the captions, related to a `vision.label` entity for each thing they name |
-| Keyframes | With `keyframes`, each chunk's middle frame passes the `FramePrivacy` hook and is stored as an image artifact; with `visual_memory`, it is also embedded in a `VisualMemory`, so a moment can be found by an example image |
+| Keyframes | With `keyframes`, each chunk's middle frame is stored as an image artifact, after the hook of `keyframe_privacy` when one is given; with `visual_memory`, it is also embedded in a `VisualMemory`, so a moment can be found by an example image |
 | Ask | `ask` has the `answerer` model write the caption it expects the answer's chunk to have, retrieves the `top_k` chunks nearest the question and that caption, and asks the answerer — which sees caption text and time ranges, never frames — for JSON naming the chunks that show the answer, earliest first, and whether the captions show it at all (`supported`); when none does, it cites the closest chunks with `supported` false. A number it was not shown is dropped. Without an answerer, the chunk nearest the question is the answer |
 | Erase | `erase_source` deletes a clip's chunks, captions, graph entity, keyframes and their visual-memory vectors, and writes `vision.analyst.erased`; indexing a clip again erases its earlier chunks first |
 
@@ -278,7 +291,7 @@ use std::sync::Arc;
 use adk_memory::{GraphMemoryService, InMemoryMemoryService};
 use adk_rag::{InMemoryVectorStore, Scope};
 use adk_vision::analyst::{AnalystQuery, Chunking, ClipSource, VideoAnalyst, WordHashEmbedding};
-use adk_vision::stream::{FramePrivacy, FrameSource, NoRedaction};
+use adk_vision::stream::FrameSource;
 use adk_vision::{FramesAnalyzer, LlmDescriber, MediaScope, Sampling, VisionCx, VisionRuntime};
 
 # async fn run(
@@ -302,7 +315,7 @@ let analyst = VideoAnalyst::builder(
 .chunking(Chunking::fixed(30_000))
 .captions(Arc::new(InMemoryMemoryService::new()))
 .graph(Arc::new(graph))
-.keyframes(artifacts, FramePrivacy::new(Arc::new(NoRedaction)))
+.keyframes(artifacts)
 .answerer(&qwen)
 .open()
 .await?;
@@ -328,7 +341,7 @@ if let Some(chunk) = answer.primary() {
 | `frames_per_chunk` | 6 | Frames sent per caption call, evenly spaced over the chunk |
 | `call_options` | none | The video route and the data class remote frames are released as |
 | `captions`, `graph` | off | `adk-memory` entries per chunk; the clip in graph memory |
-| `keyframes`, `visual_memory` | off | Middle frames through the privacy hook into artifacts; their embeddings in a `VisualMemory` built without captions or a graph |
+| `keyframes`, `keyframe_privacy`, `visual_memory` | off | Middle frames into artifacts, through the hook of `keyframe_privacy` when one is given; their embeddings in a `VisualMemory` built without captions or a graph |
 | `answerer` | none | The model that answers from captions; any `LlmDescriber`, local or remote, metered by its token price |
 | `expand_questions` | on | Search for the question together with the caption the answerer expects, so a question in other words than the captions — "when do the lights go out?" over "the picture turns dark" — still finds its chunk |
 
@@ -370,8 +383,26 @@ The live run, recorded on 2026-11-23:
 | Citations | 9 of 10 answers cite the chunk that holds the event's start: 8 with `supported` true, the near miss as the closest match with `supported` false; the spill is missed, because the captioner describes the drum and puddle as "a blue vehicle" |
 | Cost | Captioning 32,587 µUSD for the hour (193,320 input and 16,749 output tokens): $0.033 per hour of video. The ten answers, with their expansions, 3,334 µUSD |
 
-The PR tier replays that run through the egress gate (`adk-vision/tests/analyst_tests.rs`):
-the replay must cite as the live run did and report the same cost per hour. `examples/vision`
+The same hour captioned and answered on the device, recorded on 2026-11-24 with no network
+(`HF_HUB_OFFLINE=1` inside a sandbox that denies it):
+
+| Item | Value |
+|------|-------|
+| Captioner and answerer | Qwen3-VL-4B Instruct through `LlmDescriber::mistralrs` and `FramesAnalyzer::local`, `mistralrs-metal` on an Apple M4 (10 cores, 24 GB), the `dev` profile |
+| Captions | 120 chunks, 720 frames in 1,057 s: 8.8 s a chunk (7.8 s median per call), 116,361 input and 2,543 output tokens. 103 chunks read "Nothing happens."; each of the ten event chunks names its event — the spill as "a blue cylindrical object … leaving a small puddle", the vest worker as "a person in a yellow shirt" |
+| Citations | 8 of 10 answers cite the chunk that holds the event's start (the truck's with `supported` false); the forklift at aisle 2 and the near miss are answered "not mentioned" although their chunks were among the eight retrieved |
+| Cost | Zero: no frame reaches the egress gate and the spend ledger holds nothing |
+| On the CPU | 88 s a chunk over the first 20 chunks (85–97 s), about 2.9 hours for the hour. The first 8 chunks again at 89.3 s a chunk: seven captions word for word as on Metal, the eighth naming the same forklift in other words, and its one question citing its chunk at zero cost |
+
+An earlier run on the same machine wrote the same captions and cited 7 of 10. Retrieval breaks
+ties between chunks of equal score — the 103 identical captions — in the store's order, which
+differs from one process to the next, so the answer prompts show different quiet chunks and
+the truck's answer changed with them. Captioning on the device is as complete as the cloud
+run's; answering from the captions is the weaker step for a 4B model.
+
+The PR tier replays the cloud run through the egress gate (`adk-vision/tests/analyst_tests.rs`):
+the replay must cite as the live run did and report the same cost per hour. It replays the
+on-device run too, which must cite as it did with nothing through the gate and nothing spent. `examples/vision`
 (`s17_video_analyst`) replays it through the real Anthropic client from a local server and
 checks the frames the server received against the gate's releases and the spend ledger
 against the captions' and answers' cost. A second test
@@ -382,6 +413,10 @@ the erasure.
 ```bash
 ANTHROPIC_API_KEY=... cargo test -p adk-vision --features analyst \
     --test analyst_live_tests -- --ignored --nocapture
+
+# On the device: Qwen3-VL-4B's weights in the cache; ADK_VISION_ANALYST_CHUNKS bounds the run.
+ADK_VISION_DEVICE=metal cargo test -p adk-vision --features analyst,mistralrs-metal \
+    --test analyst_live_tests s17_captioned_on_the_device_by_qwen3_vl -- --ignored --nocapture
 ```
 
 ## Tracking Through a Clip with `sam-3.1`
@@ -410,20 +445,21 @@ ambiguous.
 `EgressGate::release_clip` runs the gate's steps for a clip:
 
 1. **Destination.** The adk-core egress policy decides each host.
-2. **Redact.** A clip is not re-encoded on the device, so a configuration that requires any
+2. **Redact.** A clip is not re-encoded on the device, so a configuration that lists any
    redaction class refuses every clip (V-I2). Analyse sampled frames instead; the gate
    redacts each one.
-3. **Decide.** `deny`, `ask` or `allow` for the host and data class; `ask` holds the clip
-   until a person approves its digest.
+3. **Decide.** `deny`, `ask` or `allow` (the default) for the host or provider and the data
+   class; `ask` holds the clip until a person approves its digest.
 4. **Record.** The receipt names the clip's digest as source and egress digest, the
    destination and the estimated cost, before the clip is returned.
 
 ```toml
+# Clips to Gemini go unasked; any other destination asks.
 [egress]
 default = "ask"
 
 [[egress.rule]]
-host = "generativelanguage.googleapis.com"
+provider = "gemini"
 classes = ["video"]
 action = "allow"
 ```

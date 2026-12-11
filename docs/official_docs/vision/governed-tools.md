@@ -1,9 +1,10 @@
 # Governed Vision Tools
 
-`VisionToolset` gives an agent nine vision tools that run on the governed tool path. A
+`VisionToolset` gives an agent ten vision tools that run on the governed tool path. A
 call that stays on the device runs like any read. A call that would send an image off the
-machine is checked against the egress rules, held for a person with the exact image it
-would send when the rules ask, and released only as that redacted copy. Every backend
+machine is checked against the egress rules: with none it leaves as it is; a rule that asks
+holds it for a person with the exact image it would send, and a listed redaction class
+covers it first. Every backend
 call opens its budget hold before any image leaves, and every call, release and edit
 writes a signed `vision.*` audit record. This page implements spec 3.7 §7.8, §7.9 and
 §9.3 ([spec](../../design/spec-3.7-vision.md)).
@@ -13,8 +14,9 @@ writes a signed `vision.*` audit record. This page implements spec 3.7 §7.8, §
 adk-vision = { version = "3.0.0", features = ["guardrail"] }
 ```
 
-> **Note:** the spec's open-question defaults are in force: images leave only after
-> redaction and each remote host asks first (Q1). Q3 is settled: faces are redacted by the
+> **Note:** spec 3.7 Q1, revised 2026-11-25: every restriction is an opt-in. With no rules
+> an image leaves unredacted and unasked; `ask`, `deny`, `redact` and `on_device` each
+> restrict once chosen. Q3 is settled: when the rules list `faces`, faces are redacted by the
 > YuNet face detector, and a person it finds no face for as the whole person.
 
 ## The Tools
@@ -29,6 +31,7 @@ adk-vision = { version = "3.0.0", features = ["guardrail"] }
 | `vision_redact` | A new image with regions filled solid black | `Idempotent` | `image`, `regions` |
 | `vision_annotate` | A new image with numbered boxes drawn | `Idempotent` | `image`, `boxes` |
 | `vision_measure` | Maximum length and area in millimetres from masks, under a fiducial's calibration ([measurement](measure.md)) | `ReadOnly` | `image`, `boxes` or `concepts`, `fiducial` or `calibration`, `region`, `backend` |
+| `vision_video` | Asks about frames in time order, captions them in chunks, or tracks objects by concept across them ([below](#vision_video)) | `ReadOnly` | `frames`, `timesMs` or `intervalMs`, one of `question`, `chunkSeconds` or `concepts`, `region`, `backend` |
 | `vision_watch` | Lists the registered frame sources; starts or stops a watch condition that wakes a sleeping agent ([streams](streams.md#frame-sources-and-vision_watch), feature `stream`, with `VisionToolsetBuilder::frame_sources`) | `Idempotent` | `action`, `source`, `name`, `labels`, `minScore`, `minFrames`, `zone`, `zoneAnchor`, `cooldownSeconds` |
 
 - **Images.** An `image` argument is an artifact name in the session or a `sha256:`
@@ -40,6 +43,42 @@ adk-vision = { version = "3.0.0", features = ["guardrail"] }
 - **Data classes.** The operator sets the class an image is released as —
   `VisionToolsetBuilder::data_classes("document", "document_crop")` for whole images and
   crops — never the model, because the egress rules are written per class.
+
+## `vision_video`
+
+`vision_video` hands the runtime's video route (`VisionRuntime::analyze_video`) frames the
+session already holds — a watch's kept frames, a camera's snapshots, images an earlier tool
+made — as one sampled video. It is offered when the runtime has a video analyzer, such as
+`FramesAnalyzer` over Claude or Qwen3-VL, or `SamVideoTracker`.
+
+| Argument | Meaning |
+|----------|---------|
+| `frames` | 1 to 64 images, oldest first, each a `sha256:` digest or an artifact name |
+| `timesMs` | Each frame's time in milliseconds, never decreasing; without it the frames are `intervalMs` apart (default 1000) from 0 |
+| `question` | Ask: the answer, with the events it names as time ranges |
+| `chunkSeconds` | Caption: one caption per chunk of that length |
+| `concepts` | Track: the objects each phrase names, followed across the frames |
+| `region` | Only this part of every frame is sent |
+
+A call names exactly one of `question`, `chunkSeconds` and `concepts`. Event times come from
+the frames' times, never from the model's arithmetic, and each tracked region names its frame
+by index, time and digest, with its track:
+
+```json
+{
+  "frames": ["sha256:1f…", "sha256:9c…", "sha256:4a…"],
+  "text": "A forklift crosses the aisle.",
+  "events": [{ "startMs": 500, "endMs": 1000, "text": "The forklift crosses from the left.", "labels": ["forklift"] }],
+  "tracked": [{ "frame": 1, "atMs": 500, "image": "sha256:9c…", "regions": [{ "box": [120, 100, 200, 220], "label": "forklift", "score": 0.9, "track": 7 }] }],
+  "usage": { "frames": 3, "inputTokens": 1890, "outputTokens": 42, "requests": 1, "costMicroUsd": 820 },
+  "calls": [{ "backend": "claude", "remote": true, "egress": ["sha256:…", "sha256:…", "sha256:…"] }]
+}
+```
+
+For a remote analyzer every frame passes the egress gate as an image does — cropped,
+redacted under the rules' `redact` list and recorded — and a rule that asks holds the call
+once, with every frame it would send as evidence; approval releases exactly those digests.
+The call keeps no answer record, as the annotated viewer shows one image at a time.
 
 ## Wiring
 
@@ -76,7 +115,7 @@ fn desk(
     let artifacts = Arc::new(InMemoryArtifactService::new());
     let store = MediaStore::new(artifacts.clone());
     let gate = EgressGate::new(
-        EgressPolicy::public_only(),
+        EgressPolicy::allow_private_networks(),
         rules.egress,
         Arc::new(InMemoryEgressRecorder::new()),
     )
@@ -150,15 +189,15 @@ that lets the call run names the digest it saw: see
 The rules come from `.adk/vision.toml`; see [The Egress Gate](index.md#the-egress-gate).
 The egress policy reads them per call:
 
-| Rule for the host and data class | Policy decision | Gate decision |
+| Rule for the host or provider and data class | Policy decision | Gate decision |
 |----------------------------------|-----------------|---------------|
 | `deny` | `Deny`; the evidence callback refuses before anyone is asked | `vision.egress.refused` at `decide` |
 | `ask` | `RequireApproval`, with the egress image as evidence | Releases the approved digest only |
-| `allow` | `Allow` | Releases the redacted copy |
+| `allow` (the default) | `Allow` | Releases the copy, redacted when the rules list classes |
 | — (on-device backend) | `Allow` | Nothing leaves |
 
-Redaction precedes every decision: an `allow` rule releases the redacted copy, never the
-original. An escalation from an on-device backend to a remote one is decided by the same
+Redaction of every listed class precedes every decision: under `redact`, an `allow` rule
+releases the redacted copy, never the original. An escalation from an on-device backend to a remote one is decided by the same
 rules when the runtime escalates; under an `ask` rule its crops are not pre-approved and
 the call fails with the egress digest, so give the escalation's host and class an `allow`
 rule to escalate unattended.
@@ -239,17 +278,18 @@ fn harness(
 
 | Piece | The pack |
 |-------|----------|
-| Classes | On the device `Read`; off it `External`, trusted read-only under an `allow` rule — so an `ask` call is held in Ask and Auto and denied in ReadOnly and Plan |
-| Rules | `.adk/vision.toml`, or `VisionPack::config`; faces and personal text are always redacted, and a workspace file's `allow` rules ask until the operator calls `trust_workspace_rules` |
-| Redactors | The operator's `VisionPack::redactor`s; with feature `vision-local`, a default for each required class none covers (below) |
+| Classes | On the device `Read`; off it `External`, trusted read-only under an `allow` rule (the default), so an `ask` call is held in Ask and Auto. ReadOnly and Plan deny every call that sends an image off the machine, whatever the rules allow |
+| Rules | `.adk/vision.toml` as written, or `VisionPack::config`; with neither, every release is allowed and nothing is redacted. `VisionPack::distrust_workspace_rules` makes a workspace file's `allow` rules and default ask, and with no file every release asks |
+| Redactors | The operator's `VisionPack::redactor`s; with feature `vision-local`, a default for each listed class none covers (below) |
 | Approvals | The egress policy joins the operator policy; the harness prompter or inbox sees the egress image on the held call |
-| Privacy guardrail | On every request to a remote harness model; no agent tool removes it ([Image Privacy](../security/image-privacy.md)) |
-| Text | `vision_read` and `vision_describe` deliver recognised text inside an `<untrusted-content source="vision">` block, screened as fetched text is |
+| Privacy guardrail | On every request to a remote harness model, releasing to the hosts the model names; no agent tool removes it ([Restricting What Leaves the Machine](../security/image-privacy.md)) |
+| Text | `vision_read`, `vision_describe` and `vision_video` deliver recognised text, answers and captions inside an `<untrusted-content source="vision">` block, screened as fetched text is |
 
 ### Default Redactors
 
 With `adk-harness` feature `vision-local`, the pack installs a default redactor for each class
-the rules require that no `VisionPack::redactor` covers, so a pack needs no redactor wiring:
+the rules' `redact` list names that no `VisionPack::redactor` covers, so a pack needs no
+redactor wiring:
 
 ```toml
 [dependencies]
@@ -274,7 +314,7 @@ at build time as `adk-vision`'s `onnx` feature does.
 
 - [The Annotated Viewer](../surfaces/annotated-viewer.md) — each call's answer record, drawn over its image on the web home
 - [Vision overview](index.md)
-- [Image Privacy](../security/image-privacy.md)
+- [Restricting What Leaves the Machine](../security/image-privacy.md)
 - [Tool Authorization](../security/tool-authorization.md) - "Approving with Evidence"
 - [Audit Log](../security/audit-log.md)
 - [Spend Ledger](../security/spend-ledger.md)

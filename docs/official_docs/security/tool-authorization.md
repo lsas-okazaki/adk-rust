@@ -384,10 +384,15 @@ that has a decision. The decision does not depend on the model issuing the call 
   is saved but not answered rather than silently dropped. Run again with an empty message to
   answer it, or resume held calls with an empty message before sending a new one.
 
-- **Grouped decisions.** A change set or a screen plan is decided by a live prompter during the
-  run. A held call that parks instead — on a surface without a live prompter — is decided and
-  resumed on its own like any held call. A parked step of a screen plan resumes without the
-  plan's binding, so it runs as a single approved action, never as a step of the plan.
+- **Grouped decisions.** A change set is decided by a live prompter during the run; a held edit
+  that parks instead is decided and resumed on its own like any held call. A screen plan is
+  decided by a live prompter, or, parked, on one card a surface shows for the whole plan
+  (adk-surface feature `computer-use`): the decision is recorded on the plan's first step as an
+  edit that adds the plan's binding, and the later steps' decisions are filed in the
+  `ApprovalStore` under each step's fingerprint, each with its own binding, so every step resumes
+  as a step of the plan. When the plan ends, the decisions still filed are taken back and the
+  remaining steps are held again. A source that shows no plan cards decides each parked step on
+  its own, and it runs as a single approved action, never as a step of the plan.
 
 `CodeActAgent` resumes a held call from its checkpoint (`Disposition::AwaitingConfirmation`),
 which already re-dispatches the call through the governed path. The event that records the
@@ -1501,6 +1506,11 @@ plus a binding to what the person saw, which the governed path checks against th
 | Change set (spec 3.1 §7.26) | Two or more held edits of one model turn | `expect_sha256`: the file's hash at that point of the reviewed diff | The write refuses a file whose content differs (`devtools.stale`) |
 | Screen plan (spec 3.7 Q8) | Up to N previewed desktop actions in one window | `plan: { digest, step }`: the plan's fingerprint over its window, steps and targets, and the step number | The step is previewed again on a fresh observation; a target that moved, changed label or left the window runs nothing, ends the plan, and is held for a fresh approval |
 
+A surface without a live prompter shows a screen plan as one card and decides it through
+`Harness::decide_held_screen_plan`, with the same bindings and the same
+`harness.computer_use.plan_decided` record (see
+[Screen plans](../surfaces/index.md#screen-plans)).
+
 Neither is a standing rule: each decision answers only the exact calls it showed, each once.
 A call whose arguments differ from the shown ones, a step out of order, and a call of another
 plan, window or target are asked about on their own. `computer_use_execute` stays outside every
@@ -1589,8 +1599,55 @@ scheduling, and a durable run the switch refuses after it made a call parks at i
 model-call boundary — the refused calls of its batch answered `not run` — and resumes on
 unfreeze. See [Server](../deployment/server.md#kill-switch).
 
-Realtime tool calls go through the same governed path — see
-[Realtime Tools](../realtime/tools.md#the-governed-path).
+The managed runtime (`adk-managed`) builds a `Runner` for every turn of every session, and
+each one shares the runtime's control: the operator's from
+`DefaultManagedAgentRuntime::with_governance(control)`, or the runtime's own,
+`runtime.governance()`. A frozen runtime refuses a turn at its start and stops a running turn
+before its next tool or model call, and the session reports the reason as an `error` event.
+The runtime's `with_tool_policy` and `with_action_ledger` reach every turn the same way. See
+[Managed Agent Runtime](../managed-agents/runtime.md#governance).
+
+| Where the switch is attached | How |
+|------------------------------|-----|
+| A `Runner` | `Runner::builder().governance(control)`, or the runner's own |
+| One run | `RunConfig::builder().governance(control)` |
+| `adk-server` | `ServerConfig::governance`, shared by every runner it builds |
+| `adk-managed` | `DefaultManagedAgentRuntime::with_governance(control)`, shared by every turn's runner |
+
+`adk-acp` attaches a control on both ACP paths:
+
+| Path | Control |
+|------|---------|
+| ACP server — an editor prompts an ADK-Rust agent | Every turn's `Runner` shares `AcpServerConfig::governance`; `AcpServerConfigBuilder::governance` shares the operator's. See [ACP server](../acp/server.md#kill-switch) |
+| ACP tool server — an external ACP agent calls ADK-Rust tools over MCP over ACP | Each call runs through `authorize_tool_call` and the action ledger under `AcpToolServer::run_config`, which carries the server's own control, `AcpToolServer::governance`. A frozen control answers the call `not run`; a held call with no approver is refused. See [ACP client](../acp/client.md#govern-the-agents-calls) |
+
+Realtime tool calls go through the same governed path, configured or not — see
+[Realtime Tools](../realtime/tools.md#the-governed-path). `RealtimeRunner` and
+`IntegratedRealtimeRunner` each have a kill switch too, reachable through `governance()` on the
+runner and shared with `governance(control)` on its builder; a freeze stops the next call of a
+session that is already open, and `RealtimeRunner::run` ends with the error.
+
+Calls that `adk-tool`'s MCP server (`McpServer`) serves go through the same governed path by
+default: its `GovernedExecutor` runs each one under the `RunConfig` passed to
+`McpServerBuilder::tool_governance`, whose `governance(control)` attaches the switch. A frozen
+control refuses the call with `governance.frozen`, a server with no config or no `tool_policy`
+refuses every call, and an approval-required call with no approval store or handler is refused
+with `mcp.server.no_approver`, since the MCP client never decides a confirmation.
+`UngovernedExecutor` is the explicit opt-out — see
+[Publish an MCP server](../mcp/server.md#governed-calls).
+
+## Realtime Sessions
+
+A realtime runner built without `tool_governance` governs every call under `RunConfig::default()`
+with its own kill switch: no `ToolPolicy`, so a call runs unless the switch is frozen or the call
+needs confirmation (`require_tool_confirmation` on `RealtimeAgentBuilder`,
+`RealtimeRunnerBuilder` and `IntegratedRealtimeRunnerBuilder`, or a policy's
+`RequireApproval`). A live session cannot pause for a person, so such a call is decided by the
+config's `ToolConfirmationHandler`, `tool_approvals`, or approval store — or, on an
+`IntegratedRealtimeRunner` with a session service, held in the session for `resume_held_calls`.
+With none of them the runner refuses the call, answering the model with a reason it can speak
+and logging a `warn` event that names the tool. See
+[Confirmation in a live session](../realtime/tools.md#confirmation-in-a-live-session).
 
 ## Audit Records
 

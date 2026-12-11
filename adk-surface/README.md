@@ -10,7 +10,11 @@ from anywhere, and every other window shows who made it.
 [![Documentation](https://docs.rs/adk-surface/badge.svg)](https://docs.rs/adk-surface)
 [![License](https://img.shields.io/crates/l/adk-surface.svg)](https://github.com/zavora-ai/adk-rust/blob/main/LICENSE)
 
-**Stability: Beta.** `default = []`. `adk-cli` depends on it, with `web`, through its `surface`
+> **Stability:** Beta — new in 3.0.0; `verb-ui` and the WhatsApp, Slack, Discord, Matrix and Teams
+> adapters are Experimental. See
+> [STABILITY.md](https://github.com/zavora-ai/adk-rust/blob/main/STABILITY.md).
+
+`default = []`. `adk-cli` depends on it, with `web`, through its `surface`
 feature, which is on by default so the `adk-rust` binary serves the web home; build `adk-cli`
 with `default-features = false` to leave it out.
 
@@ -22,20 +26,21 @@ with `default-features = false` to leave it out.
 | Projection | Decision cards (§7.1), thread items, agent rows, the status line and the "While you were away" briefing, in the plain words of §8 | `model`, `words` |
 | Commands | Decide at the version seen, send, steer a running turn, queue, stop all, resume all, change the mode — each with the caller's subject and how the input was given, written to the audit log | `SurfaceEngine::execute`, `Command` |
 | Rules | What each surface may decide (§7.2) and the rules on every surface (§7.4), enforced by the engine | `rules` |
-| `web` | The web home: its HTTP API under `/api/surface`, its OpenAPI document and generated TypeScript types, and the page itself at `/ui/` — Threads, Today and Memory & rules, in light and dark (spec 3.3 §5.1) | `web::router`, `web::home` |
+| `web` | The web home: its HTTP API under `/api/surface`, its OpenAPI document and generated TypeScript types, and the page itself at `/ui/` — Threads, Today and Memory & rules, in light and dark (spec 3.3 §5.1); `HomeOptions::inspect_only` serves the developer panel alone, for inspecting runs | `web::router`, `web::home`, `web::home_with` |
 | `channels` | Chat: the Telegram adapter over the kernel's channel contract — cards with Allow once and Deny, never the call's arguments, pairing, "stop all" (spec 3.3 §5.3) | `channels::TelegramAdapter` |
 | `whatsapp`, `slack`, `discord`, `matrix`, `teams` | Experimental chat adapters on the same contract (spec 3.5 §10 X12): WhatsApp's signed Cloud API webhook, Slack's Socket Mode, Discord's Gateway, Matrix's `/sync` with reactions as answers, Microsoft Teams' Bot Framework endpoint with every Bot Connector token checked and Adaptive Card answers | `channels::WhatsAppAdapter`, `SlackAdapter`, `DiscordAdapter`, `MatrixAdapter`, `TeamsAdapter` |
 | `mobile` | The phone: the web home installed on a phone, woken by Web Push from the person's own kernel with a wake-up that says nothing, and "Confirm it's you" with a passkey on the phone or the computer before a high-risk approval (spec 3.3 §5.4, §8.2). Links OpenSSL through webauthn-rs | `mobile::Phone`, `mobile::router` |
 | Desktop tray | Experimental and not a feature: an unpublished Tauri 2 app in `desktop/` whose windows load the web home and its tray panel at `/ui/tray`, with the decisions badge on a tray icon (spec 3.3 §5.5) | `desktop/README.md` |
 | `voice` | Voice and video: spoken "allow once" and "deny" through the engine with a cancel window, a transcript digest on record and never the recording; the camera and the screen while their switches are on; with `web`, the voice view at `/ui/voice` and its socket; with `tui`, the terminal's voice line (spec 3.3 §5.6) | `voice::VoiceHub`, `voice::router`, `SurfaceEngine::decide_spoken` |
-| `vision-camera` | The live camera surface on adk-vision's frame pipeline: each camera through `StreamPipeline` — frame governor, privacy, detector, tracker, watch conditions and zones — reporting what it measured; a stream camera switched off closes its source (a local camera's ffmpeg exits); the web home's own camera through `SurfaceCameraSource`, from the voice screen or the camera page; Stop all pauses every camera (spec 3.7 §7.13, §8.2, V-I17) | `camera::PipelineCameras`, `camera::LiveCamera` |
+| `vision-camera` | The live camera surface on adk-vision's frame pipeline: each camera through `StreamPipeline` — frame governor, privacy, detector, tracker, watch conditions and zones — reporting what it measured; a stream camera switched off closes its source (a local camera's ffmpeg exits); the web home's own camera through `SurfaceCameraSource`, from the voice screen or the camera page; Stop all pauses every camera and closes each stream camera's source until Resume all (spec 3.7 §7.13, §8.2, V-I17) | `camera::PipelineCameras`, `camera::LiveCamera` |
+| `computer-use` | Experimental: screen plans on decision cards — a previewed plan of desktop actions parks as one card with its window, steps, targets and screenshots, decided with one answer through the harness's computer-use pack with the plan's binding on every step; a deviation holds again on a fresh card, and Stop all closes an open plan card (spec 3.7 Q8) | `Source::screen_plan`, `ScreenPlanView`, `HeldPlan` |
 | `website` | Experimental, implies `web`: a prebuilt website's setup code, onboarding, charter cards, site view, weekly review and web editor at `/ui/website`, over `adk-website`'s desk (spec 3.5 §8.2) | `web::website::router`, `web::website::setup_router` |
 | `verb-ui` | Experimental: screen actions people and agents share — Snooze in Coming up from the home, the terminal, voice and an agent, always through the governed path; an agent's request waits for the person every time (spec 3.3 §2 item 7) | `verbs::VerbRegistry`, `verbs::VerbGate`, `web::verbs::router` |
 | `workflow` | Beta: the workflow observer — a graph agent's runs, steps and forks, card hints and a money route for its governed nodes, the fork command; with `web`, the developer panel's Runs tab and its routes under `/api/surface/workflow` (spec 3.3 §12) | `workflow::Workflows`, `web::workflow::router` |
 | `genui` | Agent-drawn UI: forms, cards, tables and screens an agent draws in a thread (A2UI v0.9.1 on the `forms` 1.0 catalog), checked so they never contain approval controls; a form's Send asks the drawing agent for the call, held for the person; charts; extension catalogs that add another crate's display-only components under their own id, including 3D scenes the home draws in WebGL and cards with depth, registered with `SurfaceEngineBuilder::with_catalog` (spec 3.3 §6.1, §7.4 rule 5) | `genui::DrawToolset`, `genui::Validator`, `genui::Catalog::extend`, `web::genui::router` |
 | `genui-apps` | Apps from MCP servers in a thread, implies `genui` and `web`: framed sandboxed on their own origin, blocked when they show a decision's words or reach this computer, and their tool calls held for the person; also the React package `@zavora-ai/adk-surface-react` in `react/` (spec 3.3 §6.1) | `genui::McpAppsHost`, `web::genui::apps_router`, `web::genui::refuse_apps_origin` |
 
-`genui` replaces `adk-ui` 2, and `workflow` the retired `adk-studio` app. `adk-ui` 3 builds on `genui`: it adds charts, metrics, pages and scenes as extension catalogs ([Agent-Drawn UI](../docs/official_docs/surfaces/genui.md#extension-catalogs)).
+`genui` replaces `adk-ui` 2. `adk-ui` 3 builds on `genui`: it adds charts, metrics, pages and scenes as extension catalogs ([Agent-Drawn UI](../docs/official_docs/surfaces/genui.md#extension-catalogs)).
 
 ## Sources
 
@@ -176,7 +181,8 @@ exists where the server serves less.
 
 ```bash
 cd adk-surface/web
-npm ci && npm run verify   # type check, component tests, build into ../assets/web
+npm ci && npm run verify   # type check, component tests, build into ../assets/web, notices check
+npm run notices            # regenerate ../THIRD-PARTY-NOTICES.md after a dependency change
 npm run e2e:build          # build every end-to-end server first
 npm run e2e                # Playwright against examples/scripted_home.rs
 ```
@@ -262,4 +268,7 @@ address, which mounts `WhatsAppWebhook::router()`. See
 
 ## License
 
-Apache-2.0
+Apache-2.0. The web home in `assets/web/` bundles third-party code and the Geist fonts, each
+under its own license;
+[`THIRD-PARTY-NOTICES.md`](https://github.com/zavora-ai/adk-rust/blob/main/adk-surface/THIRD-PARTY-NOTICES.md),
+which ships in the crate, lists every package with its license text.

@@ -8,6 +8,9 @@ files, the Interactions API (Beta), and Vertex AI.
 [![Documentation](https://docs.rs/adk-gemini/badge.svg)](https://docs.rs/adk-gemini)
 [![License: MIT AND Apache-2.0](https://img.shields.io/badge/License-MIT%20AND%20Apache--2.0-blue.svg)](#license)
 
+> **Stability:** Stable — follows semantic versioning, so breaking changes wait for the next major
+> release. See [STABILITY.md](https://github.com/zavora-ai/adk-rust/blob/main/STABILITY.md).
+
 ## Overview
 
 `adk-gemini` is the Gemini client behind `adk_model::GeminiModel` and is maintained as part of
@@ -221,11 +224,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`ThinkingLevel` has `Minimal`, `Low`, `Medium`, and `High`; Gemini 3.1 Pro does not support
-`Minimal`. `with_thinking_budget(tokens)` is the budget-based control of Gemini 2.5 models, and
-a config that sets both a budget and a level is rejected. For `gemini-3.6-flash` and
-`gemini-3.8-flash`, a request that sets `temperature`, `top_p`, `top_k`, `candidate_count`, or a
-thinking budget fails with `ClientError::InvalidGenerationConfig` before it is sent.
+`ThinkingLevel` has `Minimal`, `Low`, `Medium`, `High`, and `XHigh`; the Gemini 4 models,
+Gemini 3.8 Flash and Gemini 3.1 Pro do not support `Minimal`, and only `gemini-4-neon` and
+`gemini-4-hydrogen` support `XHigh`. `with_thinking_budget(tokens)` is the budget-based control of
+Gemini 2.5 models, and a config that sets both a budget and a level is rejected. For
+`gemini-3.6-flash` and `gemini-3.8-flash`, a request that sets `temperature`, `top_p`, `top_k`,
+`candidate_count`, or a thinking budget fails with `ClientError::InvalidGenerationConfig` before
+it is sent. For the Gemini 4 models (`gemini-4-carbon`, `gemini-4-argon`, `gemini-4-neon`,
+`gemini-4-hydrogen`), sampling parameters, `candidate_count`, `Minimal`, and `XHigh` on Carbon or
+Argon fail the same way; a thinking budget maps to the nearest level.
 
 ### Thought signatures
 
@@ -361,7 +368,7 @@ use adk_gemini::Gemini;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Gemini::with_model(
         std::env::var("GEMINI_API_KEY")?,
-        "gemini-3.1-flash-tts-preview".to_string(),
+        "gemini-3.8-flash-tts".to_string(),
     )?;
 
     let response = client
@@ -486,7 +493,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `stream()` returns the step events, and `get_interaction`, `delete_interaction`, and
-`cancel_interaction` manage stored interactions. The stream fails when it ends before
+`cancel_interaction` manage stored interactions. A step can carry content on its `step.start`:
+a function call's name and id arrive there and its arguments as `StepDelta::ArgumentsDelta`
+fragments. `InteractionStatus::RequiresContinuation` marks a long-decode hop; pass the
+interaction's `continuation_token` back with `continuation_token()` to continue it. `antigravity()`
+targets the `antigravity-preview-09-2026` agent. The stream fails when it ends before
 `interaction.completed` or reports a `failed` or `budget_exceeded` status. The
 [`interactions_basic`](examples/interactions_basic.rs) example covers streaming and multi-turn
 continuation, and the `gemini_managed_agents` example in

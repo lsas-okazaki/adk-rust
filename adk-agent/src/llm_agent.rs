@@ -995,15 +995,23 @@ fn empty_response_error(finish_reason: Option<adk_core::FinishReason>) -> adk_co
             .insert("finish_reason".to_string(), serde_json::json!(format!("{reason:?}")));
     }
     let reason = finish_reason.map_or_else(|| "none".to_string(), |reason| format!("{reason:?}"));
-    adk_core::AdkError::new(
-        adk_core::ErrorComponent::Model,
-        adk_core::ErrorCategory::Internal,
-        "model.empty_response",
-        format!(
+    let message = match finish_reason {
+        // Retrying spends the same limit the same way, so the guidance names the two fixes.
+        Some(adk_core::FinishReason::MaxTokens) => "the model reached its output-token limit \
+             before it answered: the whole limit went to thinking (finish reason: MaxTokens); \
+             raise the model's maximum output tokens or lower its reasoning effort"
+            .to_string(),
+        _ => format!(
             "the model ended its turn without an answer: no text, data or tool call, only \
              thinking or whitespace (finish reason: {reason}); retry the run, or check the \
              model's output limit and safety settings"
         ),
+    };
+    adk_core::AdkError::new(
+        adk_core::ErrorComponent::Model,
+        adk_core::ErrorCategory::Internal,
+        "model.empty_response",
+        message,
     )
     .with_details(details)
 }
@@ -4806,8 +4814,12 @@ impl Agent for LlmAgent {
                         "gcp.vertex.agent.invocation_id" = %invocation_id,
                         "gcp.vertex.agent.session_id" = %ctx.session_id(),
                         "gen_ai.conversation.id" = %ctx.session_id(),
+                        // A reader of concurrent agents' spans attributes each call to its agent.
+                        "gen_ai.agent.name" = %agent_name,
                         "gcp.vertex.agent.llm_request" = %trace_request_json,
-                        "gcp.vertex.agent.llm_response" = tracing::field::Empty  // Placeholder for later recording
+                        "gcp.vertex.agent.llm_response" = tracing::field::Empty,  // Placeholder for later recording
+                        // The code of the error that failed or refused the call, as on the tool span.
+                        "error.type" = tracing::field::Empty
                     );
                     // NOTE: do not `llm_span.enter()` here. This is an
                     // `async_stream` generator body: an entered guard is tied to the
@@ -4865,6 +4877,7 @@ impl Agent for LlmAgent {
                                     "model call failed"
                                 )
                             });
+                            llm_span.record("error.type", error.code);
                             // A request too long for the model is compacted and sent once more.
                             if ctx.run_config().history_compactor.is_some()
                                 && adk_core::intra_compaction::is_context_limit_error(&error)
@@ -4922,6 +4935,7 @@ impl Agent for LlmAgent {
                                         "model stream failed"
                                     )
                                 });
+                                llm_span.record("error.type", e.code);
                                 // A request too long for the model fails before any output;
                                 // it is compacted and sent once more.
                                 if last_chunk.is_none()
@@ -5240,6 +5254,7 @@ impl Agent for LlmAgent {
                                 "model turn ended without an answer it can act on"
                             )
                         });
+                        llm_span.record("error.type", error.code);
                         yield Err(error);
                         return;
                     }
@@ -5278,6 +5293,7 @@ impl Agent for LlmAgent {
                                 "model reported a terminal error"
                             )
                         });
+                        llm_span.record("error.type", provider_error.code);
                         yield Err(provider_error);
                         return;
                     }

@@ -128,7 +128,7 @@ The interface to an always-on agent (`adk-surface`, spec 3.3): every surface is 
 - [The Website's Views](surfaces/website.md) - Experimental, the `website` feature: a prebuilt website's setup code, onboarding, charter, site view, weekly review and web editor at `/ui/website`, over `adk-website`'s desk; who may decide what, and mounting it on your own server
 - [The Workflow Observer](surfaces/workflow.md) - Beta, the `workflow` feature: a graph agent's runs, steps and what each changed on the developer panel's Runs tab; forks from an earlier step with edits, where a call that already happened is not sent again; a graph node's decision on every surface; `adk-rust graph steps` and `graph fork`
 - [Agent-Drawn UI](surfaces/genui.md) - The `genui` feature: forms, cards, tables and screens agents draw in threads, never with approval controls; a form's Send asks the drawing agent for the call, held for the person on the home's own card; the terminal's fill-in pane; moving from `adk-ui`
-- [ADK Studio (retired)](studio/studio.md) - What replaces the retired visual editor: the workflow observer, workflow files run with `adk-rust graph run`, `adk-action` nodes and the kernel's wake sources
+- [ADK Studio](studio/studio.md) - Designs, checks and runs agents from its own repository, in development against ADK-Rust 3.0: a project as two files, the canvas, the `adk-studio` CLI and an MCP server for coding agents, and how it differs from the workflow observer
 - [Scenarios](surfaces/scenarios.md) - The phase scenarios as programs you can run: "Approve it tomorrow" (a decision that waits through quiet time and a `kill -9`, answered in Telegram) and "The morning after" (one exact briefing across a restart), on SQLite and PostgreSQL; "Governed form" (a drawn form's call waits for the person whatever answered before)
 
 ## Realtime & Multimodal
@@ -305,7 +305,7 @@ Signed, agent-run websites (spec 3.5): the AWP 2.0 site contract, the agent edge
 - [Durable Stores](security/durable-stores.md) - Spend ledger, action ledger, approval and audit log store backends, their conformance suite, and the no-duplicate guarantee; where the run, schedule, kernel and harness stores are documented
 - [Audit Log](security/audit-log.md) - Signed, Merkle-hashed audit log with checkpoints (and when they are signed), key rotation, and offline verification
 - [Subject Rights](security/subject-rights.md) - Visitor ids, consent records, and one operation to export, erase, or link a person's data across stores
-- [Image Privacy](security/image-privacy.md) - Faces and personal text redacted on the device before any image leaves; the image privacy guardrail on model requests, tool results and user input
+- [Restricting What Leaves the Machine](security/image-privacy.md) - Opt-in egress rules for images: ask, deny, per host or provider, faces and personal text redacted on the device, the on-device profile; the image privacy guardrail on model requests, tool results and user input
 - [Network Egress Policy](security/egress.md) - Host, port and CIDR allowlists, the shared address classifier, and the egress-guarded HTTP client
 - [Web Bot Auth](security/web-bot-auth.md) - Verified identity for automated clients: RFC 9421 request signatures, key directories, signer and verifier
 
@@ -323,4 +323,4 @@ Signed, agent-run websites (spec 3.5): the AWP 2.0 site contract, the agent edge
 
 ## Validation Status
 
-Copy-paste Cargo commands and dependency snippets in the README and official docs are validated by `scripts/check-doc-examples.sh`, and their versions and `adk-rust` feature names by `scripts/check-doc-versions.sh`. CI also checks cargo-adk scaffolds with `scripts/check-cargo-adk-templates.sh`, rejects duplicate example target names with `scripts/check-example-name-collisions.sh`, and compiles every standalone example under `examples/` with `scripts/check-examples-compile.sh`.
+Copy-paste Cargo commands and dependency snippets in the README and official docs are validated by `scripts/check-doc-examples.sh`, and their versions and `adk-rust` feature names by `scripts/check-doc-versions.sh`. CI also generates a project for every cargo-adk template, pattern and addon and compiles it with `scripts/check-cargo-adk-templates.sh`, rejects duplicate example target names with `scripts/check-example-name-collisions.sh`, and compiles every standalone example under `examples/` with `scripts/check-examples-compile.sh`.

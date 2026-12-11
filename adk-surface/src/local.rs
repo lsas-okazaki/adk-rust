@@ -9,9 +9,10 @@ use std::time::Duration;
 use adk_artifact::{ArtifactService, VersionsRequest};
 use adk_core::audit_log::AuditActor;
 use adk_core::{
-    ApprovalDecision, ApprovalRequest, ApprovalService, ApprovalState, Content, DurableRunStore,
-    ErrorCategory, Event, GovernanceControl, ImageEvidence, InboxQuery, NewRun, RequestContext,
-    RequestedCall, RequestedVia, RunCheckpointRef, RunState, SessionId, UserId,
+    ApprovalAction, ApprovalDecision, ApprovalRequest, ApprovalResolution, ApprovalService,
+    ApprovalState, Content, DurableRunStore, ErrorCategory, Event, GovernanceControl,
+    ImageEvidence, InboxQuery, NewRun, RequestContext, RequestedCall, RequestedVia,
+    RunCheckpointRef, RunState, SessionId, UserId,
 };
 use adk_harness::{
     ArgSpec, Harness, HarnessMode, RuleOwner, RulePredicate, RuleSuggestion, StandingDecision,
@@ -29,7 +30,7 @@ use crate::error::{Result, SurfaceError};
 use crate::evidence::{EvidenceBytes, EvidenceKept};
 use crate::origin::Caller;
 use crate::source::{
-    AgentState, AlwaysAllowOffer, RuleCommit, Source, SpendToday, Steered, Steering,
+    AgentState, AlwaysAllowOffer, RuleCommit, Source, SpendToday, Steered, Steering, TurnFailure,
 };
 use crate::words;
 
@@ -85,6 +86,10 @@ pub struct LocalSource {
     artifacts: Option<Arc<dyn ArtifactService>>,
     runs: Option<Arc<dyn DurableRunStore>>,
     eval_fixtures: Option<std::path::PathBuf>,
+    /// The rules "Always allow" prepared, granted as their decisions resolve.
+    prepared: Arc<PreparedRules>,
+    /// The turns a harness or runner ran here that ended in an error; a kernel keeps its own.
+    failed: Arc<FailedTurnLog>,
 }
 
 impl fmt::Debug for LocalSource {
@@ -282,6 +287,19 @@ impl LocalSourceBuilder {
                 .map(|harness| harness.runner().governance().clone())
                 .or_else(|| self.runner.as_ref().map(|runner| runner.governance().clone()))
         });
+        // A rule "Always allow" prepared is granted as its author's yes resolves the decision,
+        // before the call it allowed resumes: on a kernel the decision itself wakes the run
+        // (spec 3.3 §7.2).
+        let prepared = Arc::new(PreparedRules::default());
+        if let Some(harness) = &self.harness {
+            let decided_by = self
+                .approvals
+                .clone()
+                .or_else(|| harness.agent().runtime().approval_service().cloned());
+            if let Some(service) = decided_by {
+                service.add_resolution(prepared.clone());
+            }
+        }
         Ok(LocalSource {
             app: self.app,
             sessions,
@@ -295,6 +313,8 @@ impl LocalSourceBuilder {
             artifacts: self.artifacts,
             runs: self.runs,
             eval_fixtures: self.eval_fixtures,
+            prepared,
+            failed: Arc::default(),
         })
     }
 }
@@ -434,9 +454,21 @@ impl LocalSource {
             ));
         };
         let stream = stream?;
-        let session = session_id.to_string();
-        tokio::spawn(async move { drain(stream, &session).await });
+        let turn = self.turn_of(user, session);
+        tokio::spawn(drain(stream, self.failed.clone(), turn));
         Ok(())
+    }
+
+    /// Whose turn a stream started here runs: the harness's agent, else the app's runner.
+    fn turn_of(&self, user: &str, session: &str) -> TurnOf {
+        TurnOf {
+            user: user.to_string(),
+            session: session.to_string(),
+            agent: match &self.harness {
+                Some(harness) => harness.agent().info().name.clone(),
+                None => self.app.clone(),
+            },
+        }
     }
 
     /// The harness's pending call for `request`, with the standing rule "Always allow" makes
@@ -617,13 +649,60 @@ pub(crate) fn taken(events: &[Event], steer_id: &str) -> Steered {
     }
 }
 
-/// Runs a turn's stream to its end, so its events reach the session store.
-async fn drain(mut stream: adk_core::EventStream, session: &str) {
+/// Runs a turn's stream to its end, so its events reach the session store; a turn that ends
+/// in an error is recorded in `failed` for the thread to show.
+async fn drain(mut stream: adk_core::EventStream, failed: Arc<FailedTurnLog>, turn: TurnOf) {
     while let Some(event) = stream.next().await {
         if let Err(error) = event {
-            tracing::warn!(session.id = %session, error = %error, "a turn a surface started failed");
+            tracing::warn!(session.id = %turn.session, error = %error, "a turn a surface started failed");
+            failed.record(turn, error.to_string());
             break;
         }
+    }
+}
+
+/// Whose turn a drained stream runs: the user, the session and the agent.
+struct TurnOf {
+    user: String,
+    session: String,
+    agent: String,
+}
+
+/// The most sessions whose failed turns are kept in memory; past it the record starts again.
+const FAILED_SESSIONS: usize = 1_024;
+
+/// The most failed turns kept for one session: its latest.
+const FAILED_PER_SESSION: usize = 16;
+
+/// The turns a harness or runner ran in this process that ended in an error, by user and
+/// session. The session holds no event for a failed model call, so this is what the thread
+/// reads; it lasts as long as the process.
+#[derive(Default)]
+struct FailedTurnLog {
+    by_session: std::sync::Mutex<std::collections::HashMap<(String, String), Vec<TurnFailure>>>,
+}
+
+impl FailedTurnLog {
+    fn record(&self, turn: TurnOf, error: String) {
+        let mut by_session = self.by_session.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (turn.user, turn.session);
+        if by_session.len() >= FAILED_SESSIONS && !by_session.contains_key(&key) {
+            by_session.clear();
+        }
+        let failures = by_session.entry(key).or_default();
+        if failures.len() >= FAILED_PER_SESSION {
+            failures.remove(0);
+        }
+        failures.push(TurnFailure { agent: turn.agent, at: Utc::now(), error: Some(error) });
+    }
+
+    fn of(&self, user: &str, session: &str) -> Vec<TurnFailure> {
+        self.by_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(user.to_string(), session.to_string()))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -639,11 +718,93 @@ struct GrantRule {
     surface: String,
 }
 
-#[async_trait]
-impl RuleCommit for GrantRule {
-    async fn commit(self: Box<Self>) -> Result<()> {
+impl GrantRule {
+    async fn grant(self) -> Result<()> {
         self.harness.agent().grant_rule(self.rule, &self.surface, Some(&self.from)).await?;
         Ok(())
+    }
+}
+
+/// The rules "Always allow" prepared, by the decision each waits for. The approval service
+/// grants one as its author's yes resolves the decision ([`ApprovalResolution`]), before the
+/// outcome reaches the call, so the turn the call resumes already runs under the rule.
+#[derive(Default)]
+struct PreparedRules {
+    by_decision: std::sync::Mutex<std::collections::HashMap<String, Arc<PreparedRule>>>,
+}
+
+impl fmt::Debug for PreparedRules {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let waiting = self.by_decision.lock().unwrap_or_else(|e| e.into_inner()).len();
+        f.debug_struct("PreparedRules").field("waiting", &waiting).finish()
+    }
+}
+
+/// One prepared rule: who answered, the decision's version then, and the grant, which the
+/// decision's resolution or the engine's commit takes, whichever comes first.
+struct PreparedRule {
+    author: String,
+    version: u64,
+    grant: tokio::sync::Mutex<Option<GrantRule>>,
+}
+
+impl PreparedRules {
+    /// Forgets `rule` as the one prepared for `decision`, unless another replaced it.
+    fn forget(&self, decision: &str, rule: &Arc<PreparedRule>) {
+        let mut by_decision = self.by_decision.lock().unwrap_or_else(|e| e.into_inner());
+        if by_decision.get(decision).is_some_and(|prepared| Arc::ptr_eq(prepared, rule)) {
+            by_decision.remove(decision);
+        }
+    }
+}
+
+#[async_trait]
+impl ApprovalResolution for PreparedRules {
+    async fn resolving(&self, request: &ApprovalRequest, decision: &ApprovalDecision) {
+        let prepared =
+            self.by_decision.lock().unwrap_or_else(|e| e.into_inner()).get(&request.id).cloned();
+        let Some(prepared) = prepared else { return };
+        // Only the author's own yes, at the version it was prepared for, grants the rule: an
+        // answer that lost, someone else's yes or a later "Allow once" grants nothing.
+        if request.state != ApprovalState::Approved
+            || decision.kind != ApprovalAction::Approve
+            || decision.approver.id != prepared.author
+            || request.version != prepared.version + 1
+        {
+            return;
+        }
+        self.forget(&request.id, &prepared);
+        let grant = prepared.grant.lock().await.take();
+        if let Some(grant) = grant
+            && let Err(error) = grant.grant().await
+        {
+            tracing::warn!(error = %error, decision.id = %request.id, "the call was allowed once; its standing rule could not be created");
+        }
+    }
+}
+
+/// The engine's hold on a prepared rule: its commit grants the rule unless the decision's
+/// resolution did; dropped uncommitted, the rule is no longer prepared.
+struct PreparedCommit {
+    rules: Arc<PreparedRules>,
+    decision: String,
+    rule: Arc<PreparedRule>,
+}
+
+#[async_trait]
+impl RuleCommit for PreparedCommit {
+    async fn commit(self: Box<Self>) -> Result<()> {
+        let grant = self.rule.grant.lock().await.take();
+        match grant {
+            Some(grant) => grant.grant().await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for PreparedCommit {
+    fn drop(&mut self) {
+        self.rules.forget(&self.decision, &self.rule);
     }
 }
 
@@ -1052,6 +1213,83 @@ impl Source for LocalSource {
         Ok(crate::evidence::ImageChanged { from: image.digest.clone(), to, width, height })
     }
 
+    #[cfg(feature = "computer-use")]
+    async fn screen_plan(&self, request: &ApprovalRequest) -> Option<crate::source::HeldPlan> {
+        let held = self.harness.as_ref()?.held_screen_plan(request)?;
+        Some(held_plan(&held))
+    }
+
+    #[cfg(feature = "computer-use")]
+    async fn decide_screen_plan(
+        &self,
+        caller: &Caller,
+        request: &ApprovalRequest,
+        version: u64,
+        digest: &str,
+        allow: bool,
+        reason: Option<String>,
+    ) -> Result<ApprovalRequest> {
+        let harness = self
+            .harness
+            .as_ref()
+            .ok_or_else(|| SurfaceError::unsupported("deciding a screen plan"))?;
+        let approvals = self.approvals()?;
+        let answer = if allow {
+            adk_harness::ScreenPlanAnswer::Approve
+        } else {
+            adk_harness::ScreenPlanAnswer::Deny {
+                message: reason.filter(|reason| !reason.trim().is_empty()),
+            }
+        };
+        let decision = harness
+            .decide_held_screen_plan(request, digest, answer, &caller.subject)
+            .await?
+            .with_groups(caller.groups.clone());
+        match approvals.decide(&request.id, version, decision).await {
+            Ok(updated) => Ok(updated),
+            Err(error) => {
+                // Another answer reached the call first: the plan waits for a decision again.
+                harness.revert_held_screen_plan(request, digest).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(feature = "computer-use")]
+    async fn close_screen_plan(
+        &self,
+        request: &ApprovalRequest,
+        plan: &crate::source::HeldPlan,
+        why: &str,
+    ) -> Result<()> {
+        let harness = self
+            .harness
+            .as_ref()
+            .ok_or_else(|| SurfaceError::unsupported("closing a screen plan"))?;
+        harness.end_held_screen_plan(request, &plan.view.digest, why).await;
+        // Every step still held, the card's own call first: a cancel denies the call, so none
+        // runs on an answer given after the stop.
+        let approvals = self.approvals()?;
+        let mut query = InboxQuery::default()
+            .with_session(&request.scope)
+            .with_states([ApprovalState::Pending]);
+        loop {
+            let page = approvals.inbox(query.clone()).await?;
+            for item in
+                page.items.iter().filter(|item| plan.fingerprints.contains(&item.fingerprint))
+            {
+                if let Err(error) = approvals.cancel(&item.id, Some(why.to_string())).await {
+                    tracing::warn!(error = %error, decision.id = %item.id, "a screen plan step's request was not cancelled");
+                }
+            }
+            match page.next_cursor {
+                Some(cursor) => query = query.with_cursor(Some(cursor)),
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
     async fn run_ended(&self, request: &ApprovalRequest) -> Option<DateTime<Utc>> {
         let (runs, run_id) = (self.runs.as_ref()?, request.run_id.as_ref()?);
         match runs.get(run_id).await {
@@ -1095,7 +1333,21 @@ impl Source for LocalSource {
             .ok()
             .and_then(|value| value.as_str().map(str::to_string))
             .unwrap_or_else(|| "surface".to_string());
-        Ok(Box::new(GrantRule { harness, rule, from, surface }))
+        let prepared = Arc::new(PreparedRule {
+            author: caller.user_id().to_string(),
+            version: request.version,
+            grant: tokio::sync::Mutex::new(Some(GrantRule { harness, rule, from, surface })),
+        });
+        self.prepared
+            .by_decision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(request.id.clone(), prepared.clone());
+        Ok(Box::new(PreparedCommit {
+            rules: self.prepared.clone(),
+            decision: request.id.clone(),
+            rule: prepared,
+        }))
     }
 
     async fn agents(&self, user: &str) -> Result<Vec<AgentState>> {
@@ -1253,6 +1505,30 @@ impl Source for LocalSource {
             }));
         }
         Ok(self.active_sessions(user).iter().any(|active| active == session))
+    }
+
+    /// A kernel's failed processes of the session, each with the error its run recorded;
+    /// without a kernel, the turns this source started that ended in an error.
+    async fn turn_failures(&self, user: &str, session: &str) -> Result<Vec<TurnFailure>> {
+        if self.kernel.is_none() {
+            return Ok(self.failed.of(user, session));
+        }
+        let mut failures: Vec<TurnFailure> = self
+            .processes(user)
+            .await?
+            .into_iter()
+            .filter(|process| {
+                process.run.session_id.as_deref() == Some(session)
+                    && process.run.state == RunState::Failed
+            })
+            .map(|process| TurnFailure {
+                agent: process.run.target,
+                at: process.run.updated_at,
+                error: process.run.error,
+            })
+            .collect();
+        failures.sort_by_key(|failure| failure.at);
+        Ok(failures)
     }
 
     async fn waiting_on_decision(&self, user: &str, session: &str) -> Result<bool> {
@@ -1472,8 +1748,8 @@ impl Source for LocalSource {
             metadata: Default::default(),
         };
         let stream = harness.send_requested(&user_id, &session_id, text, call, context).await?;
-        let session = session.to_string();
-        tokio::spawn(async move { drain(stream, &session).await });
+        let turn = self.turn_of(user, session);
+        tokio::spawn(drain(stream, self.failed.clone(), turn));
         Ok(())
     }
 
@@ -1552,6 +1828,10 @@ impl Source for LocalSource {
 
     fn quiet_hours(&self) -> Option<QuietHours> {
         self.kernel.as_ref().and_then(|(kernel, _)| kernel.config().quiet_hours)
+    }
+
+    fn serves_kernel_routes(&self) -> bool {
+        self.kernel.as_ref().is_some_and(|(kernel, _)| kernel.serves_routes())
     }
 
     fn keeps_ledger(&self) -> bool {
@@ -1844,9 +2124,44 @@ impl LocalSource {
             ));
         };
         let stream = stream?;
-        let session = session_id.to_string();
-        tokio::spawn(async move { drain(stream, &session).await });
+        let turn = self.turn_of(user, session);
+        tokio::spawn(drain(stream, self.failed.clone(), turn));
         Ok(())
+    }
+}
+
+/// The plan a held call is a step of, as its card shows it (spec 3.7 Q8).
+#[cfg(feature = "computer-use")]
+fn held_plan(held: &adk_harness::HeldScreenPlan) -> crate::source::HeldPlan {
+    let plan = &held.plan;
+    let steps = plan
+        .steps
+        .iter()
+        .map(|step| crate::model::ScreenPlanStepView {
+            operation: step
+                .action
+                .get("operation")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("action")
+                .to_string(),
+            target: step.target.as_ref().and_then(|target| target.bounds.as_ref()).map(|bounds| {
+                let p = bounds.to_points();
+                format!("({:.0}, {:.0})-({:.0}, {:.0}) pt", p.x, p.y, p.x + p.width, p.y + p.height)
+            }),
+            screenshot: step.target.as_ref().and_then(|target| target.screenshot_hash.clone()),
+            proposed: step.proposed.clone(),
+        })
+        .collect();
+    crate::source::HeldPlan {
+        view: crate::model::ScreenPlanView {
+            digest: plan.digest.clone(),
+            window: plan.window.to_string(),
+            steps,
+        },
+        text: held.render(),
+        step: held.step,
+        open: held.state == adk_harness::HeldPlanState::Open,
+        fingerprints: held.fingerprints.clone(),
     }
 }
 
