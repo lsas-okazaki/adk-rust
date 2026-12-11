@@ -15,7 +15,7 @@
 //! | `muse` | `MuseStt`: Meta Muse file and realtime transcription, over `adk-model` |
 //! | `music` | `reqwest` for `MusicProvider` implementations, with `AudioError::Network` |
 //! | `fx` | DSP processors: normalizer, resampler, noise suppressor, compressor, trimmer, pitch shifter |
-//! | `mlx` | Local model loading with tokenizers and Hugging Face Hub |
+//! | `mlx` | Whisper STT on Apple Silicon Metal GPU (`MlxSttProvider`) and MLX model loading (`MlxTtsProvider`) |
 //! | `onnx` | ONNX Runtime local inference; `kokoro`, `chatterbox`, `whisper-onnx`, `distil-whisper`, and `moonshine` add models |
 //! | `onnx-cuda`, `onnx-coreml` | The CUDA and CoreML execution providers; without its feature a provider falls back to the CPU |
 //! | `qwen3-tts` | Qwen3-TTS on Candle |
@@ -42,6 +42,12 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! ## Stability
+//!
+//! Beta — the local ONNX TTS backends are untested, `MlxTtsProvider` does not synthesize yet, and
+//! MLX Whisper is new. See
+//! [STABILITY.md](https://github.com/zavora-ai/adk-rust/blob/main/STABILITY.md).
 
 pub mod codec;
 pub mod error;
@@ -62,6 +68,9 @@ pub mod mlx;
 
 #[cfg(feature = "onnx")]
 pub mod onnx;
+
+#[cfg(any(feature = "onnx", feature = "mlx"))]
+pub(crate) mod pcm;
 
 #[cfg(feature = "livekit")]
 pub mod bridge;

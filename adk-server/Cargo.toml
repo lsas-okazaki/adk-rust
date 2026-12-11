@@ -53,7 +53,7 @@ a2a-protocol-types = { version = "0.15", optional = true }
 # Optional: YAML agent definition parsing
 serde-saphyr = { workspace = true, optional = true }
 # Optional: filesystem watcher for hot reload
-notify = { version = "8", optional = true }
+notify = { version = "9", optional = true }
 # Optional: environment variable interpolation in YAML configs
 regex = { workspace = true, optional = true }
 # Optional: HMAC-SHA256 signature validation for webhooks
@@ -78,7 +78,7 @@ agent-registry = []
 # Enable built-in A2A interceptors (auth, rate-limit, audit)
 a2a-interceptors = []
 # Enable OpenAI webhook handler for background task completion events
-openai-webhooks = ["dep:hmac", "dep:sha2", "dep:hex"]
+openai-webhooks = ["adk-core/webhooks"]
 # Signed inbound webhooks (`POST /hooks/{name}`) that enqueue durable runs
 webhook-ingress = ["adk-core/webhooks", "dep:hmac", "dep:sha2", "dep:hex"]
 # Enable background run endpoints and cron job management

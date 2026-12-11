@@ -119,6 +119,27 @@ for processes, quiet time, spend and the `/proc` ledger; mount
 `adk_kernel::control::router(kernel)` beside the engine so the home can read the process table
 and the agenda. [The Engine](index.md#sources) lists what each source adds.
 
+### What the home reads
+
+The home reads only the parts of the page the server serves. `GET /surface/status` lists them in
+`serves` (`StatusLine::serves`, `Served`), and the home sends no request to a part the list
+leaves out, so a server mounted without one logs no error for it and the page's console stays
+clean.
+
+| Part (`Served`) | Named when |
+|---|---|
+| `kernel` | `adk_kernel::control::router` was built for the kernel the source runs on (`Kernel::serves_routes`) |
+| `cameras` | The engine has a camera hub (`SurfaceEngineBuilder::cameras`) |
+| `verbs` | `adk_surface::web::verbs::router` was built over the engine |
+| `workflow` | `adk_surface::web::workflow::router` was built over the engine |
+| `voice` | `adk_surface::voice::router` was built over the engine |
+| `phone` | `adk_surface::mobile::router` was built over the engine |
+| `website` | The host calls `engine.serve(Served::Website)` beside `adk_surface::web::website::router` |
+
+A route mounted from elsewhere is named with `SurfaceEngine::serve`. Against a server whose
+status line has no `serves`, the home asks each part and hides those that answer `404`, `405`
+or `501`.
+
 The page is public like any static asset; its content security policy allows scripts, styles
 and fonts from the server only and no framing. `/` and `/ui` redirect to `/ui/`, and each
 section (`/ui/decisions`, `/ui/today`, `/ui/memory`, `/ui/developer`) and a drawing's own
@@ -156,6 +177,8 @@ technology, and Decisions carries the count of what waits.
 | Where its commands run | The thread's header says where the agent's commands run (`AgentRow.shell`), from the harness's isolation: in the OS sandbox and its enforcer, a container, a remote sandbox, on this computer, or in a sandbox that is unavailable. A run in a sandbox carries **Sandbox** |
 | Images in a message | The message box takes up to four PNG, JPEG, WebP or GIF images, picked, pasted or dropped, and sends them with the text (`send`, `queue` and `newThread` carry `images`). The engine checks each one's bytes against its type, and a message with images waits for the next turn instead of steering the running one. The thread shows the person's images; a click opens one |
 | The work log | Three or more plain tool steps in a row fold into one line: how many, how many failed, the last, and how long they took. A step still working stays outside the fold, and a run keeps its own card |
+| Notes between tool calls | Text the agent writes before a later tool call of the same turn is a note on its work, shown quietly with the steps and folded with them; only the turn's last text reads as its reply |
+| A turn that failed | A model call that fails leaves no event in the session, so the thread reads the turn's error from the source (`Source::turn_failures`: a kernel's failed run, or a turn a harness or runner ran) and shows it where the reply would have been: "Claims Desk couldn't answer: no recorded answer for turn 3", with the error's code (`ThreadItem::TurnFailed`). A thread already open receives it as a `changed` frame of the feed |
 | **Show beside** | Keeps a drawing in a canvas next to the thread, with tabs for its latest version, its earlier versions and its A2UI; the thread keeps a line with **Bring back**. **Open in its own window** shows it at `/ui/canvas`, following the session |
 | **Thread history** | The person's earlier threads with the agent (`GET /surface/agents/{id}/threads`) |
 | **Stop the turn** | While the agent works on the thread, the message box offers it: `stopTurn` stops the person's own running turn — a kernel kills the session's running and queued runs, a harness or a runner interrupts its run in flight — and the thread says so |
@@ -348,7 +371,7 @@ place an answer is given.
 | Typing while a decision is open | Queued as the next message and shown as "Sent after this card is answered", never an answer (S-I4); the page reads the queue back from `GET /surface/sessions/{session}/queued`, so a reload or a switch of threads still shows it |
 | Typing while a turn runs | The page sends `send` as always, and the engine offers the message to the running turn, which takes it after its current tool step: the thread shows it there and it leaves the queue. A turn that ends first leaves it queued as the next message, once. See [Steering a running turn](index.md#steering-a-running-turn) |
 | High risk | Offered as **Confirm it's you and approve**; the server, not the page, says the person confirmed it is them |
-| A call with images | The exact image that would leave, with its regions, what was covered, where it goes and the cost, loaded as the viewer; **Allow once** names its digest, and **Tighten the crop** and **Add a redaction** hold the call again with a new image. See [Approve with the Image](approve-with-image.md) |
+| A call with images | The exact image that would leave, with its regions, what was covered, where it goes and the cost, loaded as the viewer; **Allow once** names its digest, and **Tighten the crop** and **Add a redaction** hold the call again with a new image. An image no feature says leaves, such as a claim photo held with an estimate, is titled **Attached image**. See [Approve with the Image](approve-with-image.md) |
 | A vision tool's answer | The tool line links to the annotated viewer at `/ui/vision/<session>/<image>`: the regions it found over the image, filterable, with each region's backend, frame and transform chain; compare backends, correct a region and save it as an eval case, export the `RegionSet`. See [The Annotated Viewer](annotated-viewer.md) |
 | An agent that watches a camera | Its thread links to the live camera surface at `/ui/cameras/<camera>`: live frames with overlays, the frame governor, watches and zones; **Camera on / Off**, **Stop the stream**, edit a zone, raise a card from a frame. See [The Live Camera Surface](live-camera.md) |
 
@@ -400,22 +423,92 @@ the kernel's routes filled by the example's seams.
 and UI protocols the server advertises) and **State** (a session's state). The panel loads only
 when it is opened. Developer panels may use technical words (§8).
 
+The header picks the agent whose graph is drawn, the user ID the session's events and state are
+read with, and the session. The agent and the user default to the ones the session's spans name
+(`adk.app_name`, `adk.user_id`); the session picker lists the roster's sessions.
+
 **Run** shows one run of a multi-agent system three ways, from the session's trace spans and,
 while the run waits, its events:
 
 | View | What it shows |
 |---|---|
-| Tree | Agents, then their steps — model calls, tool calls, handoffs — each with how long it took |
-| Graph | Who hands work to whom (delegate and handoff edges), with each agent's state |
+| Tree | Agents, then their steps — model calls, tool calls, handoffs — each with how long it took, or `failed` |
+| Graph | Who hands work to whom (delegate and handoff edges), with each agent's state and busy time |
 | Trace | Every step on one clock, so overlaps and waits stand out |
-| Inspector | The step picked in any view: its status, duration, start, agent, arguments and attributes |
+| Inspector | The step picked in any view: its status, error, duration, start, agent, tokens, payloads and attributes |
 
-A call held for the person shows as held in all three. Nesting comes from time containment,
-since the exporter records no parent ids.
+A call held for the person shows as held in all three.
+
+### How spans become steps
+
+| Spans | Step |
+|---|---|
+| `invoke_agent {agent}` | The agent; inside another agent's work, a handoff to it |
+| `call_llm`, the provider's `model.generate_content`, `chat {model}` | One model call, labelled with its model |
+| `execute_tool {tool}` | One tool call |
+| `execute_tool {member}`, `team.relationship.execute`, `team.member.run` | One handoff to the member |
+| `team.run` inside its team's `invoke_agent` | Folded into the team's agent |
+| `LlmAgent`'s `run` setup span | Left out |
+
+A span nests under the span its `parent_span_id` names, which `adk-telemetry`'s `AdkSpanLayer`
+records (see [Telemetry](../observability/telemetry.md)). A trace without parent IDs nests each
+span under the shortest span that holds it in time, preferring one of the same invocation, then
+of the same session, then one that stands for the span's own agent, so agents that ran at once
+stay apart.
+
+A step fails when it records `error.type` (a refused or failed model call carries the error's
+code, such as `spend.limit_exceeded`), `team.status` `failed`, or an error status. The run bar
+counts the failed steps, the tree and the trace mark them, and the graph shows the agent as
+**Failed**.
+
+### Request and response
+
+A model step shows its **Request** — system prompt, messages, tool calls and results, the tools
+offered and the settings — and its **Response**, with the model's thinking. Each is in full,
+**Readable** as messages or **Raw** as recorded, with **Copy**. A tool step shows its
+**Arguments** and **Result**.
+
+| The trace holds | The panel reads it from |
+|---|---|
+| `gcp.vertex.agent.llm_request`, `gcp.vertex.agent.llm_response` on `call_llm` | `RunConfig::record_payloads` |
+| `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.definitions` on `chat {model}` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` |
+
+When neither is recorded the inspector says which setting records it. A payload cut at
+`RunConfig::trace_payload_max_bytes` says so with the bytes left out; build `adk-agent` with its
+`record-payloads` feature to record payloads in full. A model call with a request and no response
+reads **No response**: it ended before the model answered.
 
 | Light | Dark |
 |---|---|
 | ![The developer Run view](../images/surfaces/web-developer-run-light.png) | ![The developer Run view, dark](../images/surfaces/web-developer-run-dark.png) |
+
+### Serving the panel for inspection only
+
+A server that shows runs it does not steer — a recorded run, a finished trace — serves the page
+with `home_with(HomeOptions::new().inspect_only())`. The page is the developer panel alone with
+the roster's sessions to move between: no Stop all, no thread composer, no decision to answer,
+no command palette.
+
+```rust
+use adk_server::ServerBuilder;
+use adk_surface::SurfaceEngine;
+use adk_surface::web::{HomeOptions, home_with, router};
+
+/// The routes of a server that shows recorded runs: the API, and the page as the developer
+/// panel alone.
+fn inspection(builder: ServerBuilder, engine: SurfaceEngine) -> ServerBuilder {
+    builder
+        .add_api_routes(router(engine))
+        .add_root_routes(home_with(HomeOptions::new().inspect_only()))
+}
+```
+
+| Light | Dark |
+|---|---|
+| ![The panel served for inspection, a refused call](../images/surfaces/web-developer-inspect-light.png) | ![The panel served for inspection, dark](../images/surfaces/web-developer-inspect-dark.png) |
+
+> **Note:** the page offers no action; the API routes keep what they accept. A source that must
+> refuse changes refuses them itself.
 
 ## Building the front end
 

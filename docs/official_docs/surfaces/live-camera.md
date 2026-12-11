@@ -55,7 +55,7 @@ frame is covered again before it is written, whatever the picture showed (V-I9).
 | **Off** | The server closes the camera's gate first: every frame that arrives from then on is dropped, and the frames it held are forgotten. Then the act is recorded (`surface.camera.switch`) and the source stops capturing: a camera on the frame pipeline closes its stream before the answer — a local camera's ffmpeg exits and its light goes out, an RTSP connection closes — recorded as `vision.source.stopped` with reason `switchedOff`; a page sending this browser's camera stops it. A source switched off sends nothing, as on the voice screen |
 | **Camera on** | Recorded first, then the gate opens and the source opens again (`vision.source.started`, reason `switchedOn`) |
 | **Stop the stream** | The gate closes for good and the camera's pipeline stops (`surface.camera.stop`) |
-| **Stop all** | Every camera's gate closes before the agents are stopped, and each camera's pipeline drops its frames before looking at them; **Resume all** opens them again (spec 3.7 V-I17) |
+| **Stop all** | Every camera's gate closes before the agents are stopped, and each camera's pipeline drops its frames before looking at them. Each stream camera's source closes as **Off** closes it — a local camera's ffmpeg exits, an RTSP connection closes — before the stop answers, recorded as `vision.source.stopped` with reason `stopAll`. **Resume all** opens the gates again and reopens each source whose camera is on (`vision.source.started`, reason `resumeAll`); a camera a person switched off stays closed (spec 3.7 V-I17) |
 | **Try again now** | The source is tried again (`surface.camera.retry`) |
 | **Draw a zone** / **Edit the zone** | Corner handles over the picture, the old outline dashed, the watch that uses the zone, its corners in the camera's pixels. Saving changes the watch from its next frame and is recorded (`surface.camera.zone`, with the old and new corners). A zone changed since the person started is refused, never overwritten |
 | **Raise a card from this frame** | The frame on screen is frozen: the server holds it in memory while the person writes what the agent should look at. **Raise the card** keeps that one frame as evidence for 30 days, everyone in it covered first, and sends the card to the agent as the person's message naming the frame by digest and artifact, with the regions on it. It is recorded (`surface.camera.card`) before the frame is kept |
@@ -114,7 +114,7 @@ fn main() -> adk_surface::Result<()> {
 | `Cameras::offer` | Every frame, with what was found on it (`Overlay`): dropped when the camera is off, stopped or paused by Stop all (`Offered::Dropped`), else held in memory and shown |
 | `Cameras::ingest` | A frame a screen captured — the voice screen's camera, or the camera page's **Use this browser's camera** — handed to the camera's pipeline once it passes the same gate (`CameraSource::intake`), at most `MAX_SCREEN_FPS` (10) a second |
 | `Cameras::freeze_all`, `thaw_all`, `with_governance` | Stop all and Resume all, which the engine calls; and a kill switch the gate also follows |
-| `CameraSource::keep_frame` | Keeps a card's frame: everyone in it covered first, written once, returned as the `ImageEvidence` a card and a held call carry |
+| `CameraSource::keep_frame` | Keeps a card's frame — what the camera's privacy hook covered, and under `LiveCamera::cover_people` everyone in it, covered first — written once, returned as the `ImageEvidence` a card and a held call carry |
 | `PipelineCameras` (`vision-camera`) | Each camera on adk-vision's frame pipeline, below |
 | `ScriptedCameras` (`web`) | A source over the boards' fixture content, every board state reachable, for tests and screenshots |
 | `camera::bridge` (`voice`) | `feed_realtime` sends a camera's frames to a realtime session under the voice screen's `FramePolicy`: one a second for Gemini Live, changed frames at most every five seconds for the OpenAI Realtime API; `with_camera` turns on Gemini Live's context window compression |
@@ -123,11 +123,15 @@ fn main() -> adk_surface::Result<()> {
 
 With the `vision-camera` feature, `PipelineCameras` runs each camera through adk-vision's
 `StreamPipeline` — sampler, frame governor, privacy hook, detector, tracker — and is the
-`CameraSource` the hub reads. What the surface shows is what the pipeline measured:
+`CameraSource` the hub reads. What the surface shows is what the pipeline measured. A frame
+is shown as the camera sent it unless the camera opts in to a restriction:
+`LiveCamera::with_privacy(hook)` redacts every frame before any other stage sees it, such as
+`RedactorPrivacy::blur_faces`, and `LiveCamera::cover_people` covers every region the
+detector labels `person` or `face` before a frame is shown or kept.
 
 | The surface shows | From |
 |---|---|
-| The picture and its overlays | Each observation's redacted frame as a JPEG, with its tracked regions in the camera's pixels and how long after capture they were ready |
+| The picture and its overlays | Each observation's frame as a JPEG, after the camera's opt-ins, with its tracked regions in the camera's pixels and how long after capture they were ready |
 | **Looking**, **Frames today**, the steps | The pipeline's frame governor: its rate, its count against the period's quota, and each `vision.governor.step` it took |
 | **Asking sam-3.1 about unclear tracks** | Escalations the governor granted through `PipelineCameras::escalate` |
 | **Tracks now** | The tracker's anonymous identifiers on the newest frame, and where each is |
@@ -137,9 +141,11 @@ With the `vision-camera` feature, `PipelineCameras` runs each camera through adk
 A stream camera switched off stops capturing at its source: its stream is dropped before the
 switch answers, so a `DeviceSource`'s ffmpeg exits and an `RtspSource`'s connection closes, and
 nothing opens it until the camera is on again; `PipelineCameras::is_capturing` says whether a
-camera's source is open. Under Stop all, and in the moment between a switch and the stream
-closing, frames are dropped as they arrive, before the governor counts them or the detector
-sees them. A camera's frames are kept only as
+camera's source is open. Stop all closes every stream camera's source the same way, before it
+answers, and Resume all opens again each one whose camera is on, so a freeze leaves no camera
+capturing. The voice screen's camera captures in the browser, which stops its own track; Stop
+all drops its frames. In the moment between a switch or a stop and the stream closing, frames
+are dropped as they arrive, before the governor counts them or the detector sees them. A camera's frames are kept only as
 a card's evidence or, with `PipelineCamerasBuilder::wakes`, as a watch event's wake payload,
 through adk-vision's `FrameKeeper` (`vision.evidence.kept`).
 
@@ -147,7 +153,7 @@ through adk-vision's `FrameKeeper` (`vision.evidence.kept`).
 use std::sync::Arc;
 
 use adk_surface::camera::{CameraFacts, Ingest, LiveCamera, LiveWatch, PipelineCameras, ZoneFacts};
-use adk_vision::stream::{FrameBudget, NoRedaction, RtspSource};
+use adk_vision::stream::{FrameBudget, RtspSource};
 use adk_vision::{DetectQuery, FrameSourceId, GreedyIouTracker, VisionCx, VisionRuntime, WatchCondition};
 
 fn cameras(
@@ -159,7 +165,6 @@ fn cameras(
             .with_place("line 2")
             .with_ingest(Ingest::rtsp(1920, 1080, "the line 2 server")),
         Arc::new(RtspSource::new(FrameSourceId("line-2".into()), "rtsp://10.0.4.21:554/stream1")?),
-        Arc::new(NoRedaction),
     )
     .detector(detector, DetectQuery::Classes(vec!["part".into(), "crack".into()]))
     .tracker(|| Box::new(GreedyIouTracker::new(0.3, 3)))
@@ -177,7 +182,6 @@ fn cameras(
     let this_computer = LiveCamera::surface(
         CameraFacts::new("this-computer", "This computer's camera", "inspector", "s-line")
             .with_ingest(Ingest::this_computer(1280, 720)),
-        Arc::new(NoRedaction),
     );
     let live = PipelineCameras::builder("inspector", "ana")
         .artifacts(artifacts)

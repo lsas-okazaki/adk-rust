@@ -214,6 +214,18 @@ pub fn asleep_until(hh_mm: &str) -> String {
     format!("Asleep until {hh_mm}")
 }
 
+/// A turn that ended in an error, in the thread where the reply would have been:
+/// `"Claims Desk couldn't answer"`.
+///
+/// # Example
+///
+/// ```rust
+/// assert_eq!(adk_surface::words::couldnt_answer("Claims Desk"), "Claims Desk couldn't answer");
+/// ```
+pub fn couldnt_answer(agent: &str) -> String {
+    format!("{agent} couldn't answer")
+}
+
 /// How a mode reads as a status, `"Asks first"`: the third-person form the status line and
 /// a thread's header use for the §8.1 mode words.
 ///
@@ -1354,6 +1366,8 @@ pub const THE_EXACT_IMAGE_THAT_WOULD_LEAVE: &str = "The exact image that would l
 pub const THE_IMAGE_THAT_LEFT: &str = "The image that left";
 /// A card's single image, deleted before anything was sent.
 pub const THE_IMAGE_THAT_WOULD_HAVE_LEFT: &str = "The image that would have left";
+/// A card's single image when no feature says it leaves: evidence the call keeps or acts on.
+pub const ATTACHED_IMAGE: &str = "Attached image";
 /// Every pixel of the image is covered.
 pub const ALL_OF_THE_IMAGE: &str = "100% of the image";
 /// An image no region covers.
@@ -1413,6 +1427,17 @@ pub fn the_images_that_left(count: usize) -> String {
 /// ```
 pub fn the_images_that_would_have_left(count: usize) -> String {
     format!("The {count} images that would have left")
+}
+
+/// A card's images when no feature says they leave: "3 attached images".
+///
+/// # Example
+///
+/// ```rust
+/// assert_eq!(adk_surface::words::attached_images(3), "3 attached images");
+/// ```
+pub fn attached_images(count: usize) -> String {
+    format!("{count} attached images")
 }
 
 /// An image's size and format: "1012 × 638 PNG".
@@ -1695,6 +1720,43 @@ pub fn everything_covered(provider: Option<&str>) -> String {
     )
 }
 
+/// Allows every step of a screen plan, once each, in order (spec 3.7 Q8).
+pub const ALLOW_THIS_PLAN: &str = "Allow this plan";
+/// What one answer on a screen plan's card does (spec 3.7 Q8).
+pub const SCREEN_PLAN_DETAIL: &str = "One answer runs every step once, in order. Each step is checked against this preview first; a step whose target moved is asked again.";
+/// Why a surface that cannot show a whole screen plan sends the person to the home.
+pub const LOOK_AT_THE_PLAN_IN_THE_HOME: &str =
+    "This screen can't show the whole plan. Look at it in the home before you allow it.";
+/// Why an open screen plan's card closed when everything was stopped (spec 3.7 Q8, V-I17).
+pub const STOP_ALL_CLOSED_THE_PLAN: &str = "Stop all closed this screen plan before anyone answered it. Preview the actions again for a fresh card.";
+
+/// The heading of a screen plan's card: "Run 4 desktop actions in app.forms, window
+/// "Customer form"" (spec 3.7 Q8).
+///
+/// # Example
+///
+/// ```rust
+/// assert_eq!(
+///     adk_surface::words::screen_plan_heading(4, "app.forms, window \"Customer form\""),
+///     "Run 4 desktop actions in app.forms, window \"Customer form\""
+/// );
+/// ```
+pub fn screen_plan_heading(steps: usize, window: &str) -> String {
+    format!("Run {steps} desktop actions in {window}")
+}
+
+/// The heading of a screen plan's card in chat, which names no window (S-I5): "Run 4 desktop
+/// actions".
+///
+/// # Example
+///
+/// ```rust
+/// assert_eq!(adk_surface::words::screen_plan_chat_heading(4), "Run 4 desktop actions");
+/// ```
+pub fn screen_plan_chat_heading(steps: usize) -> String {
+    format!("Run {steps} desktop actions")
+}
+
 /// The line of a decision a person changed before it ran, its call held again: "You changed
 /// it at 10:15 · held again with the new image" (spec 3.7 V-I5).
 ///
@@ -1841,6 +1903,7 @@ mod tests {
         THE_EXACT_IMAGE_THAT_WOULD_LEAVE,
         THE_IMAGE_THAT_LEFT,
         THE_IMAGE_THAT_WOULD_HAVE_LEFT,
+        ATTACHED_IMAGE,
         NOTHING_TO_SEND,
         EVERYTHING_IS_COVERED,
         IMAGE_DELETED,
@@ -1849,6 +1912,10 @@ mod tests {
         LOOK_AT_THE_IMAGE_ON_A_SCREEN,
         SHOW_THE_IMAGE_IN_THE_HOME,
         OPEN_THE_SOURCE_IMAGE,
+        ALLOW_THIS_PLAN,
+        SCREEN_PLAN_DETAIL,
+        LOOK_AT_THE_PLAN_IN_THE_HOME,
+        STOP_ALL_CLOSED_THE_PLAN,
     ];
 
     #[test]

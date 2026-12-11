@@ -18,33 +18,6 @@ cd quickstart_agent
 This creates a complete Rust project with an OpenAI agent, in-memory sessions,
 the ADK HTTP runtime and its streaming endpoints.
 
-### Before 3.0.0 is published
-
-Until 3.0.0 is on crates.io, `cargo install cargo-adk` installs 2.3.0, and a 3.0 scaffold's
-`adk-rust = "3.0.0"` does not resolve. Install `cargo-adk` from a clone of the repository and
-point the project at the clone:
-
-```bash
-git clone https://github.com/zavora-ai/adk-rust
-cargo install --locked --path adk-rust/cargo-adk
-cargo adk new quickstart_agent --template api --provider openai
-cd quickstart_agent
-```
-
-> **Note:** `cargo install --path` reads the clone's `.cargo/config.toml`, which links with
-> `clang` and the `wild` linker on Linux. On Linux, install both, or delete the clone's
-> `[target.*]` sections for Linux before `cargo install`.
-
-Then add to the end of `quickstart_agent/Cargo.toml`:
-
-```toml
-[patch.crates-io]
-adk-rust = { path = "../adk-rust/adk-rust" }
-```
-
-A template that adds another `adk-*` crate, such as `adk-tool` for `tools`, needs a
-`[patch.crates-io]` line for that crate too. Remove the section once 3.0.0 is published.
-
 ### Other Templates
 
 ```bash
@@ -63,10 +36,10 @@ cargo adk new my_agent --template openai
 # A2A protocol agent with builder API
 cargo adk new my_agent --template a2a
 
-# Use any provider with any template
+# Use another provider with a template
 cargo adk new my_agent --template tools --provider anthropic
 
-# Add optional addons to any template
+# Add optional addons to a template
 cargo adk new my_agent --template tools --addon docker --addon telemetry
 ```
 
@@ -134,8 +107,7 @@ curl -N -X POST http://127.0.0.1:8080/api/run/quickstart_agent/user1/SESSION_ID 
 You now have one executable that runs the agent, manages sessions and streams
 events. For a page where you talk to your agents, decide what they ask to do and review what
 they did, run [the web home](surfaces/web-home.md): install the CLI with
-`cargo install adk-cli` (before 3.0.0 is published, `cargo install --locked --path ../adk-rust/adk-cli`
-from `quickstart_agent`), and `adk-rust serve` serves it at `http://127.0.0.1:8080/ui/`. A server you
+`cargo install adk-cli`, and `adk-rust serve` serves it at `http://127.0.0.1:8080/ui/`. A server you
 build mounts it with `adk-surface`'s `web` feature.
 
 ### Prefer a terminal-only agent?
@@ -352,7 +324,7 @@ let model = OllamaModel::new(OllamaConfig::new("llama3.2"))?;
 
 | Provider | Model Examples | Feature Flag |
 |----------|---------------|--------------|
-| Gemini | `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-3.5-flash-lite` | (default) |
+| Gemini | `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite` | (default) |
 | OpenAI | `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna`, `gpt-5.6-terra` | `openai` |
 | Anthropic | `claude-sonnet-5-5`, `claude-fable-5-2`, `claude-opus-5-5`, `claude-haiku-5-5` | `anthropic` |
 | DeepSeek | `deepseek-flash`, `deepseek-v4-pro` | `deepseek` |

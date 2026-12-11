@@ -6,6 +6,10 @@ Audio intelligence and pipeline orchestration for ADK-Rust agents.
 [![Documentation](https://docs.rs/adk-audio/badge.svg)](https://docs.rs/adk-audio)
 [![License](https://img.shields.io/crates/l/adk-audio.svg)](../LICENSE)
 
+> **Stability:** Beta — the local ONNX TTS backends are untested, `MlxTtsProvider` does not
+> synthesize yet, and MLX Whisper is new. See
+> [STABILITY.md](https://github.com/zavora-ai/adk-rust/blob/main/STABILITY.md).
+
 `adk-audio` defines traits for text-to-speech (TTS), speech-to-text (STT), music generation,
 audio DSP, and voice activity detection (VAD), ships cloud TTS and STT providers, local ONNX,
 Candle, and tokenizer-based models, and composes them into pipelines for voice agents,
@@ -38,7 +42,7 @@ adk-rust = { version = "3.0.0", features = ["audio"] }
 | `stt` (default) | Cloud STT providers: OpenAI Whisper API, Deepgram, AssemblyAI, Gemini | `reqwest`, `tokio-tungstenite` |
 | `muse` | `MuseStt`: Meta Muse file and realtime transcription | `adk-model` (`muse-realtime`) |
 | `fx` | DSP processors: normalizer, resampler, noise suppressor, compressor, trimmer, pitch shifter | none |
-| `mlx` | Local TTS and STT model loading with tokenizers and Hugging Face Hub | `tokenizers`, `hf-hub` |
+| `mlx` | On-device Whisper STT on Apple Silicon Metal GPU (`MlxSttProvider`) and MLX model loading (`MlxTtsProvider`); needs `cmake` and Xcode's Metal toolchain on Apple Silicon | `tokenizers`, `hf-hub`, `mlx-rs` (Apple Silicon) |
 | `onnx` | ONNX Runtime local inference; `ort` downloads the onnxruntime binary at build time | `ort`, `tokenizers`, `hf-hub` |
 | `onnx-cuda` | `OnnxExecutionProvider::Cuda` (implies `onnx`); downloads the CUDA build of onnxruntime | `ort` (`cuda`) |
 | `onnx-coreml` | `OnnxExecutionProvider::CoreMl` (implies `onnx`); links only on Apple targets | `ort` (`coreml`) |
@@ -90,7 +94,7 @@ Every TTS provider implements `TtsProvider` with `synthesize` and `synthesize_st
 |----------|---------------|----------------------|
 | `ElevenLabsTts` | `eleven_multilingual_v2` | `ELEVENLABS_API_KEY` |
 | `OpenAiTts` | `tts-1`; `hd()` selects `tts-1-hd` | `OPENAI_API_KEY` |
-| `GeminiTts` | `gemini-3.1-flash-tts-preview` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| `GeminiTts` | `gemini-3.8-flash-tts` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `CartesiaTts` | `sonic-3.5` | `CARTESIA_API_KEY` |
 
 ```rust
@@ -231,17 +235,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### MLX
 
-`MlxTtsProvider` and `MlxSttProvider` load models with tokenizers and Hugging Face Hub, configured
-by `MlxTtsConfig`, `MlxSttConfig`, and `MlxQuantization`. Metal GPU inference through `mlx-rs` is
-not implemented. The example needs the `mlx` feature.
+On Apple Silicon (`aarch64-apple-darwin`), `MlxSttProvider` runs on-device Whisper speech-to-text on
+Metal GPU via `mlx-rs`: greedy decoding in 30-second windows up to `MlxSttConfig::max_duration_secs`
+(600 s by default), with automatic mono downmixing and 16 kHz resampling on a dedicated worker
+thread so the async runtime never blocks. On other targets, `--features mlx` compiles (load-only)
+and `MlxSttProvider::transcribe` returns `AudioError::Stt` stating Apple Silicon is required.
+
+- **Checkpoints:** unquantized safetensors (`weights.safetensors` or `model.safetensors`),
+  including the default `mlx-community/whisper-large-v3-turbo` and `mlx-community/whisper-*-fp16`;
+  `.npz`-only and quantized (`-4bit`/`-8bit`) checkpoints return `AudioError::Stt`.
+- **Tokenizer:** uses `tokenizer.json` in the model directory when present, otherwise downloads
+  only `tokenizer.json` from the matching `openai/whisper-*` repository based on `config.json`
+  `n_vocab`.
+- **Language:** `.en` checkpoints (`n_vocab < 51865`) ignore `SttOptions::language`; multilingual
+  checkpoints default to `"en"` when `language` is `None`.
+- **Silence:** a 30-second window whose RMS level is below about -80 dBFS is skipped and yields
+  no text, so audio that is silent throughout returns an empty transcript.
+- **Limits:** audio longer than `max_duration_secs` returns `AudioError::Stt`. The worker
+  reserves buffers for at most 600 s of audio up front; a higher limit grows them with the audio
+  submitted. A request whose caller drops it stops at the next 30-second window.
+- **Streaming and TTS:** `MlxSttProvider::transcribe_stream` returns `AudioError::Stt` (call
+  `transcribe` with buffered audio), and `MlxTtsProvider` inference is not implemented
+  (`synthesize` returns `AudioError::Tts`).
+- **Build requirements on Apple Silicon (`--features mlx` and `--features all`):** `cmake` and
+  Xcode's Metal toolchain. The `mlx-sys` build fetches MLX from GitHub, so it needs network
+  access, and writes `mlx.metallib` (about 175 MB) under `~/.mlx/lib/`.
+
+The example needs the `mlx` feature (and Apple Silicon to run inference).
 
 ```rust,ignore
-use adk_audio::MlxTtsProvider;
+use adk_audio::{AudioFormat, MlxSttProvider, SttOptions, SttProvider, decode};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let tts = MlxTtsProvider::default_kokoro().await?;
-    let _ = tts;
+    let stt = MlxSttProvider::default_whisper().await?;
+    let audio = decode(&std::fs::read("note.wav")?, AudioFormat::Wav)?;
+    let transcript = stt.transcribe(&audio, &SttOptions::default()).await?;
+    println!("{}", transcript.text);
     Ok(())
 }
 ```

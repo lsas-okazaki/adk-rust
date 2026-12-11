@@ -204,6 +204,7 @@ const WORDS: &[(&str, &str)] = listed![
     THE_EXACT_IMAGE_THAT_WOULD_LEAVE,
     THE_IMAGE_THAT_LEFT,
     THE_IMAGE_THAT_WOULD_HAVE_LEFT,
+    ATTACHED_IMAGE,
     ALL_OF_THE_IMAGE,
     NOTHING_COVERED,
     NOTHING_TO_SEND,
@@ -215,6 +216,10 @@ const WORDS: &[(&str, &str)] = listed![
     SHOW_THE_IMAGE_IN_THE_HOME,
     HELD_AGAIN_WITH_THE_NEW_IMAGE,
     OPEN_THE_SOURCE_IMAGE,
+    ALLOW_THIS_PLAN,
+    SCREEN_PLAN_DETAIL,
+    LOOK_AT_THE_PLAN_IN_THE_HOME,
+    STOP_ALL_CLOSED_THE_PLAN,
 ];
 
 /// The words of [`words`](crate::words) as a TypeScript module, one exported constant each

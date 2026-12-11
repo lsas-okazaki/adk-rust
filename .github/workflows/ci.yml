@@ -102,9 +102,10 @@ jobs:
         # The runner's stable cargo reads the manifests; the pinned toolchain is not needed.
         RUSTUP_TOOLCHAIN=stable python3 scripts/ci-scope.py <<<"$files" >> "$GITHUB_OUTPUT"
 
-  # ── The web home: source, component tests, and embedded build ─
+  # ── The web home: source, component tests, embedded build, notices ─
   # adk-surface's `web` feature embeds the React app built from adk-surface/web
-  # (spec 3.3 §6.1); the committed build must match its source.
+  # (spec 3.3 §6.1); the committed build must match its source, and
+  # adk-surface/THIRD-PARTY-NOTICES.md its dependencies (`npm run notices:check`, in `verify`).
   web:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -188,7 +189,7 @@ jobs:
         packages: protobuf-compiler libasound2-dev libudev-dev
 
     - name: Install cargo-nextest
-      uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2.87.30
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
       with:
         tool: cargo-nextest
 
@@ -242,7 +243,7 @@ jobs:
         packages: protobuf-compiler libasound2-dev libudev-dev
 
     - name: Install cargo-nextest
-      uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2.87.30
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
       with:
         tool: cargo-nextest
 
@@ -349,7 +350,7 @@ jobs:
         enable-cache: 'false'
 
     - name: Install cargo-nextest
-      uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2.87.30
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
       with:
         tool: cargo-nextest
 
@@ -646,12 +647,16 @@ jobs:
         # one capability at a time, and the axes it grew along were unenforced,
         # so a 144th alias for a runtime choice could land unremarked.
         bash scripts/check-feature-growth.sh
+        # Stability guard: every publishable crate has one tier in STABILITY.md, and its
+        # README's label, which crates.io shows, names the same tier.
+        bash scripts/check-stability-labels.sh
         python3 -m unittest discover -s scripts/tests
 
   # ── Scaffolds: cargo-adk generated projects compile ────────────
-  # Scaffolds every advertised template — addon combos and default-provider resolution
-  # included — and cargo-checks the generated projects. Runs when a change can affect
-  # cargo-adk or a crate the scaffolds build from this checkout.
+  # Scaffolds every template, pattern and addon — default-provider resolution included —
+  # and cargo-checks each generated project with --all-targets, failing on a warning in the
+  # generated code. cargo-adk's template_check_coverage test keeps the list complete. Runs
+  # when a change can affect cargo-adk or a crate the scaffolds build from this checkout.
   templates:
     needs: [scope, fmt, clippy]
     if: needs.scope.outputs.docs_only != 'true' && github.event_name != 'push' && contains(fromJSON(needs.scope.outputs.jobs), 'templates')
@@ -733,7 +738,7 @@ jobs:
         cache-shared-key: cross-platform-test
 
     - name: Install cmake
-      uses: lukka/get-cmake@a89e43e22a96abafcd7a62db652a65ecd33052c9 # v4.4.4
+      uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
 
     - name: Install protoc
       uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0

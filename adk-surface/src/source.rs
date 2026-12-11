@@ -21,6 +21,7 @@ use crate::agents::{
     AgentChoices, AgentDetail, AgentDraft, AgentPreview, AgentPreviewRequest, EndedWork,
 };
 use crate::error::{Result, SurfaceError};
+use crate::model::ScreenPlanView;
 use crate::origin::Caller;
 
 /// An agent's state as a source reports it, before projection into an
@@ -46,6 +47,31 @@ pub struct AgentState {
     pub shell: Option<crate::model::ShellPlace>,
 }
 
+/// A turn of a session that ended in an error, as a source reports it: the thread shows it
+/// where the agent's reply would have been ([`Source::turn_failures`]).
+///
+/// # Example
+///
+/// ```rust
+/// use adk_surface::TurnFailure;
+///
+/// let failed = TurnFailure {
+///     agent: "claims".into(),
+///     at: chrono::Utc::now(),
+///     error: Some("model.internal: no recorded answer for turn 3".into()),
+/// };
+/// assert_eq!(failed.agent, "claims");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFailure {
+    /// The agent whose turn it was, by its name in the runtime.
+    pub agent: String,
+    /// When the turn ended.
+    pub at: DateTime<Utc>,
+    /// The error as the runtime recorded it, such as `model.internal: no recorded answer`.
+    pub error: Option<String>,
+}
+
 /// Today's spend and the daily limit, in micro-USD (spec 3.3 §8.1 "Daily spending limit").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendToday {
@@ -61,6 +87,38 @@ pub struct SpendToday {
 pub struct AlwaysAllowOffer {
     /// The button's words, such as "Always allow for this folder".
     pub label: String,
+}
+
+/// A held call that is a step of a previewed screen plan, as a source tells the engine
+/// (spec 3.7 Q8): the plan's first step carries the plan's one card, and the steps held with it
+/// wait behind that card.
+///
+/// # Example
+///
+/// ```rust
+/// use adk_surface::{HeldPlan, ScreenPlanView};
+///
+/// let held = HeldPlan {
+///     view: ScreenPlanView { digest: "sha256:ab".into(), window: "app.forms".into(), steps: Vec::new() },
+///     text: "0 desktop action(s) in app.forms".into(),
+///     step: 0,
+///     open: true,
+///     fingerprints: Vec::new(),
+/// };
+/// assert!(held.open);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldPlan {
+    /// The plan as its card shows it.
+    pub view: ScreenPlanView,
+    /// The plan as text: the window, then each step's operation, target and proposed action.
+    pub text: String,
+    /// Which step the held call is, from 0.
+    pub step: usize,
+    /// No one decided the plan yet: its first step's card takes one answer for every step.
+    pub open: bool,
+    /// The fingerprint each step's call is held under, in order.
+    pub fingerprints: Vec<String>,
 }
 
 /// What became of a message a running turn was offered (spec 3.3 §6 "steer").
@@ -256,6 +314,51 @@ pub trait Source: Send + Sync {
         Err(SurfaceError::unsupported("changing an image before it leaves"))
     }
 
+    /// The screen plan `request`'s held call is a step of, when the source keeps it (spec 3.7
+    /// Q8). `None`, the default: every call is decided on a card of its own.
+    async fn screen_plan(&self, request: &ApprovalRequest) -> Option<HeldPlan> {
+        let _ = request;
+        None
+    }
+
+    /// Decides the screen plan whose first step `request` holds, as `caller` answered its card
+    /// — every step allowed, or denied with `reason` — and records the decision on `request` at
+    /// `version` (spec 3.7 Q8, S-I2): an approval runs each step once, in order, with the plan's
+    /// binding, and a step whose target moved is held again for a card of its own.
+    ///
+    /// # Errors
+    ///
+    /// `surface.unsupported` by default; a conflict when the plan or the request changed since
+    /// the card was shown.
+    async fn decide_screen_plan(
+        &self,
+        caller: &Caller,
+        request: &ApprovalRequest,
+        version: u64,
+        digest: &str,
+        allow: bool,
+        reason: Option<String>,
+    ) -> Result<ApprovalRequest> {
+        let _ = (caller, request, version, digest, allow, reason);
+        Err(SurfaceError::unsupported("deciding a screen plan"))
+    }
+
+    /// Closes the open card of `plan`, whose first step `request` holds, for `why`: the plan
+    /// ends and every step of it still held is cancelled, so none runs (spec 3.7 Q8, V-I17).
+    ///
+    /// # Errors
+    ///
+    /// `surface.unsupported` by default, or the source's error.
+    async fn close_screen_plan(
+        &self,
+        request: &ApprovalRequest,
+        plan: &HeldPlan,
+        why: &str,
+    ) -> Result<()> {
+        let _ = (request, plan, why);
+        Err(SurfaceError::unsupported("closing a screen plan"))
+    }
+
     /// When the run that waited on `request` ended while the request is still open, so the
     /// answer is used when the agent picks the thread up again (board choice A12). `None`, the
     /// default, when a run still waits or the source cannot tell.
@@ -350,6 +453,18 @@ pub trait Source: Send + Sync {
     async fn busy(&self, user: &str, session: &str) -> Result<bool> {
         let _ = (user, session);
         Ok(false)
+    }
+
+    /// The turns of `user`'s session `session` that ended in an error, oldest first: a model
+    /// call that failed leaves no event in the session, so the thread shows each where the
+    /// reply would have been. The default reports none.
+    ///
+    /// # Errors
+    ///
+    /// The source's error.
+    async fn turn_failures(&self, user: &str, session: &str) -> Result<Vec<TurnFailure>> {
+        let _ = (user, session);
+        Ok(Vec::new())
     }
 
     /// Whether a call of the session waits on a decision, whoever may answer it: input typed
@@ -480,6 +595,13 @@ pub trait Source: Send + Sync {
     /// Quiet time, when the source knows it.
     fn quiet_hours(&self) -> Option<QuietHours> {
         None
+    }
+
+    /// Whether this server serves the control-plane routes of the kernel the source runs on
+    /// (`/api/kernel`), so the web home reads them ([`Served::Kernel`](crate::Served::Kernel)).
+    /// `false`, the default.
+    fn serves_kernel_routes(&self) -> bool {
+        false
     }
 
     /// Whether the source keeps the `/proc` ledger [`ledger`](Self::ledger) reads: without

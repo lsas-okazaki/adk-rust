@@ -96,6 +96,7 @@ confirm the setup.
 - `cargo-nextest` — backs the test gate: `cargo install cargo-nextest --locked`
 - For `adk-rag --features lancedb`: `protoc` (lance's build script requires it)
 - For `openai-webrtc` feature: cmake (audiopus builds Opus from source)
+- For `adk-audio --features mlx` (and `--features all`) on Apple Silicon: cmake and Xcode (Metal toolchain); the build fetches MLX from GitHub and writes `mlx.metallib` under `~/.mlx/lib/`
 - For browser examples: Chrome/Chromium
 - On Linux outside the devenv shell: `clang` and the `wild` linker (see
   [Dev Environment Setup](#dev-environment-setup))
@@ -202,9 +203,9 @@ ADK-Rust is a Cargo workspace of publishable crates organized by responsibility.
 ### Excluded from Workspace
 
 ```
-adk-studio/        Retired in favour of adk-surface's workflow observer
-                   (docs/official_docs/surfaces/workflow.md).
-                   Repo: https://github.com/zavora-ai/adk-studio
+adk-studio/        Studio 3: designs, checks and runs agents over two project files,
+                   in development against ADK-Rust 3.0 (docs/official_docs/studio/studio.md).
+                   1.x is at the v1.0.1 tag. Repo: https://github.com/zavora-ai/adk-studio
 adk-ui/            Extension catalogs for adk-surface's `genui` (3.x); 2.x is for
                    ADK-Rust 2 only (docs/official_docs/surfaces/genui.md).
                    Repo: https://github.com/zavora-ai/adk-ui
@@ -642,6 +643,16 @@ step.
    bash scripts/check-publish-order.sh
    cargo xtask publish --dry-run
    ```
+
+   The `Release Dry Run` workflow (`release-dry-run.yml`) runs the same three commands
+   on a pull request that changes `CHANGELOG.md`, and on demand with
+   `gh workflow run release-dry-run.yml --ref <branch>`. It verifies each crate from its
+   packaged tarball and uploads nothing.
+
+   The `docs.rs Build` workflow (`docs-rs.yml`) builds each crate's documentation with
+   the nightly toolchain and the features its `[package.metadata.docs.rs]` declares
+   (`bash scripts/check-docs-rs.sh`). It runs on the same pull request, nightly, and on
+   demand.
 
    The publish dry-run must run from a clean checkout without ignored build
    artifacts inside crate directories. A warning about yanked `spin 0.9.x` is

@@ -872,7 +872,8 @@ export interface CardMedia {
   sourceHref?: string | null;
   /**
    * "The exact image that would leave", "The 3 images that would leave", "The image that
-   * left".
+   * left" when a feature says where the images go (`MediaFacts::to`); otherwise
+   * "Attached image", "3 attached images".
    */
   title: string;
   /** What they are: "Document crop", "3 document crops". */
@@ -1502,6 +1503,12 @@ export interface DecisionCard {
    * and used when the agent picks the thread up again (spec 3.7 §8.2, board choice A12).
    */
   parked?: ParkedView | null;
+  /**
+   * The screen plan the card decides with one answer (spec 3.7 Q8): its window and every
+   * step with its target and the screenshot the target was found on. `None` for a card that
+   * decides one call.
+   */
+  plan?: ScreenPlanView | null;
   /** Whether it can be taken back. */
   reversibility: Reversibility;
   /** "Can't be unsent". */
@@ -2135,6 +2142,10 @@ export type FeedFrame = {
   /** How many events the store holds now. */
   len: number;
   type: "reset";
+} | {
+  /** The entry, as it reads now. */
+  entry: FeedEntry;
+  type: "changed";
 };
 
 /** Where an agent's files are: none, read, or read and change (spec 3.3 §5.7). */
@@ -3051,8 +3062,54 @@ export interface SceneValues {
   scale: number;
 }
 
+/** One step of a `ScreenPlanView`. */
+export interface ScreenPlanStepView {
+  /** What the step does: `left_click`, `type`, …. */
+  operation: string;
+  /** The action as the agent proposed it. */
+  proposed: unknown;
+  /** The digest of the screenshot the target was found on, when the runtime gave one. */
+  screenshot?: string | null;
+  /**
+   * Where on the screen, in points: `(100, 300)-(190, 340) pt`. `None` for a step that acts
+   * where the step before it put the focus, such as typing.
+   */
+  target?: string | null;
+}
+
+/**
+ * A previewed screen plan a decision card decides with one answer (spec 3.7 Q8): up to N
+ * desktop actions in one window. **Allow** runs the steps once each, in order, each checked
+ * against its preview on a fresh screenshot before it runs; a step whose target moved is asked
+ * again on a card of its own. Never a standing rule.
+ */
+export interface ScreenPlanView {
+  /**
+   * The plan's fingerprint, `sha256:…`, over its window, steps and targets: the answer binds
+   * it.
+   */
+  digest: string;
+  /** The steps, in the order they run. */
+  steps: ScreenPlanStepView[];
+  /** The window every step acts in: the application, then the window. */
+  window: string;
+}
+
 /** What asked for a `DrawnSent` call (spec 3.3 §6.1 `genui`, `genui-apps`). */
 export type SentVia = "form" | "app";
+
+/**
+ * A part of the web home a server serves beside the engine's own routes (spec 3.3 §6.1),
+ * listed in `StatusLine::serves`.
+ * 
+ * adk-surface's routers name their part as they are built: `web::verbs::router` (feature
+ * `verb-ui`), `web::workflow::router` (`workflow`), `voice::router` (`voice`) and
+ * `mobile::router` (`mobile`). The engine names `Cameras` when it has a camera hub and
+ * `Kernel` when its source's kernel built its control-plane routes. A host
+ * names a part mounted from elsewhere with `SurfaceEngine::serve`,
+ * such as the website's desk.
+ */
+export type Served = "kernel" | "cameras" | "verbs" | "voice" | "website" | "workflow" | "phone";
 
 /** The kind of a region's shape. */
 export type ShapeKind = "point" | "box" | "polygon" | "mask" | "keypoints";
@@ -3168,6 +3225,12 @@ export interface StatusLine {
   mode?: ModeView | null;
   /** Quiet time, when set. */
   quiet?: QuietView | null;
+  /**
+   * The parts of the home this server serves beside the engine's own routes, in order: the
+   * web home reads no route of a part it leaves out, so a server built or mounted without
+   * one answers no request for it. Absent only from a server older than this field.
+   */
+  serves: Served[];
   /** Spend, when the source knows it. */
   spend?: SpendView | null;
   /** Everything is stopped. */
@@ -3324,6 +3387,17 @@ export type ThreadItem = {
   /** The app. */
   app: AppView;
   kind: "app";
+} | {
+  /** The error's code, for a developer: `model.internal`. */
+  code?: string | null;
+  kind: "turnFailed";
+  /**
+   * Why, as the runtime said it: "no recorded answer for turn 3". Absent when the
+   * runtime recorded no reason.
+   */
+  reason?: string | null;
+  /** "Claims Desk couldn't answer". */
+  text: string;
 };
 
 /** `GET /surface/sessions/{session}/thread` answer. */
